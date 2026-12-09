@@ -1,0 +1,106 @@
+#!/bin/bash
+#
+# 在 fnOS 上（root）逐项验证网关迁移是否生效。
+# 用法：  bash /var/apps/customIcon/target/../tools/verify.sh
+#        或者把本脚本 scp 到 NAS 任意目录后 bash verify.sh
+#
+# 全部 PASS 才说明「网关 + socket + 相对路径」这条链路在机器上是通的；
+# 中继域名（FN Connect）那一跳需要在浏览器里点图标才能验证，见最后一节说明。
+
+APP=customIcon
+APPDEST="/var/apps/${APP}/target"
+SOCK="${APPDEST}/customIcon.sock"
+PIDFILE="/var/apps/${APP}/var/app.pid"
+LOGFILE="/var/apps/${APP}/var/app.log"
+PREFIX="/app/customIcon"
+
+pass=0
+fail=0
+ok()   { echo "PASS  $*"; pass=$((pass+1)); }
+bad()  { echo "FAIL  $*"; fail=$((fail+1)); }
+info() { echo "      $*"; }
+
+echo "== 1. 文件与进程"
+[ -x "${APPDEST}/customIcon-gateway" ] && ok "gateway 可执行文件存在" || bad "缺少 ${APPDEST}/customIcon-gateway"
+if [ -f "$PIDFILE" ] && kill -0 "$(head -n1 "$PIDFILE" | tr -d '[:space:]')" 2>/dev/null; then
+    ok "进程在跑 pid=$(head -n1 "$PIDFILE")"
+else
+    bad "进程未运行（看 ${LOGFILE}）"
+fi
+if [ -S "$SOCK" ]; then
+    ok "socket 存在 $(stat -c '%A %U:%G' "$SOCK")"
+else
+    bad "socket 缺失 ${SOCK}"
+fi
+
+echo
+echo "== 2. socket 直连（不经过网关，证明服务本身健康）"
+if command -v curl >/dev/null 2>&1; then
+    health="$(curl -s --unix-socket "$SOCK" "http://localhost${PREFIX}/__gateway/health")"
+    if echo "$health" | grep -q '"dist_present": true'; then
+        ok "health: dist_present=true（SPA 目录与 CGI 同级，正常）"
+    else
+        bad "health: dist_present 不是 true，SPA 可能不在 CGI 同级目录"
+        info "$(echo "$health" | tr -d '\n' | cut -c1-400)"
+    fi
+    echo "$health" | grep -q '"legacy_prefix"' && ok "health 有 legacy_prefix 字段（版本 ${health##*version}）"
+    root_code="$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" "http://localhost${PREFIX}/")"
+    [ "$root_code" = "200" ] && ok "GET ${PREFIX}/ -> 200" || bad "GET ${PREFIX}/ -> ${root_code}"
+    loc="$(curl -s -D - -o /dev/null --unix-socket "$SOCK" "http://localhost${PREFIX}/" | grep -i '^location:')"
+    if echo "$loc" | grep -q '/cgi/ThirdParty'; then
+        bad "响应里还有老前缀 Location: $loc"
+    else
+        ok "Location 已改写（或没有跳转）: ${loc:-无}"
+    fi
+else
+    bad "没有 curl，无法做 socket 级断言"
+fi
+
+echo
+echo "== 3. 网关路由（本机 5666，未登录应返回 invalid token）"
+code_legacy="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5666/cgi/ThirdParty/${APP}/index.cgi/")"
+code_gw="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5666${PREFIX}/")"
+info "老入口 ${code_legacy} / 网关入口 ${code_gw}（都应是 200 的 invalid token 文本；浏览器的真实验证见第 5 节）"
+case "$code_gw" in
+    200|302) ok "网关入口已被系统接管（${code_gw}）" ;;
+    *) bad "网关入口返回 ${code_gw}" ;;
+esac
+
+echo
+echo "== 4. app_service 里图标地址是否已是相对路径"
+if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d appcenter -tAc "select 1" >/dev/null 2>&1; then
+    rows="$(sudo -u postgres psql -d appcenter -tAc \
+      "select count(*) from app_service where url ~ '^https?://[^/]+/cgi/ThirdParty/customIcon/index\.cgi' or default_url ~ '^https?://[^/]+/cgi/ThirdParty/customIcon/index\.cgi' or full_url ~ '^https?://[^/]+/cgi/ThirdParty/customIcon/index\.cgi'")"
+    if [ "$rows" = "0" ]; then
+        ok "没有残留的 http(s):// 老前缀绝对地址"
+    else
+        bad "还有 ${rows} 行是绝对地址，跑一键修正： bash /var/apps/${APP}/cmd/main fix"
+        sudo -u postgres psql -d appcenter -c \
+          "select id, service_name, url, full_url from app_service where url ~ 'customIcon/index\.cgi' limit 10"
+    fi
+else
+    info "跳过：当前用户无法免密连 appcenter 库"
+fi
+
+echo
+echo "== 5. 参考实现(Fndesk)对照：桌面条目表里是否也有 customIcon 的行"
+echo "      Fndesk 除了 appcenter.app_service，还会写 trim_sac.entry.full_url。"
+echo "      如果这里查得到行，说明桌面图标的真实落库位置可能是 trim_sac.entry，需要一起规整。"
+if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d trim_sac -tAc "select 1" >/dev/null 2>&1; then
+    sudo -u postgres psql -d trim_sac -c \
+      "select * from entry where service_name like '${APP}.%' or url like '%${APP}%' limit 10" 2>/dev/null \
+      || info "trim_sac.entry 查询失败（字段名可能不同，用 \\d entry 看结构）"
+else
+    info "跳过：无法连 trim_sac 库"
+fi
+
+echo
+echo "== 6. 还需要在浏览器里做的两件事（脚本证不了）"
+info "a) 局域网：浏览器登录后打开 http://192.168.10.10:5666${PREFIX}/ ，列表能加载、能新增图标"
+info "b) 中继：从 FN Connect 域名点桌面图标，应能打开同一个页面；"
+info "   若仍提示「暂无权限访问该服务」，说明系统端没把这个入口登记成网关入口——"
+info "   检查 /var/apps/${APP}/target/config 是否已生效（重新进入应用设置保存一次即可刷新入口）。"
+
+echo
+echo "== 汇总: ${pass} PASS / ${fail} FAIL"
+[ "$fail" -eq 0 ]
