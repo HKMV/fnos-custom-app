@@ -79,6 +79,7 @@ type config struct {
 	Listen    string // 额外监听，如 tcp:127.0.0.1:18080（调试用，可空）
 	URIMode   string // 交给 CGI 的 REQUEST_URI 口径：legacy(默认) / stripped / native
 	Normalize bool   // 是否规整 app_service 里的图标地址
+	Heal      bool   // 是否按 trim_sac.entry 自愈 app_service / 网关映射
 }
 
 type gateway struct {
@@ -88,11 +89,15 @@ type gateway struct {
 	cgiErrors    atomic.Int64
 	rewrites     atomic.Int64
 	selfRedirect atomic.Int64
+	healCount    atomic.Int64
 
 	mu          sync.Mutex
 	lastNormAt  time.Time
 	lastNormOut string
 	lastNormErr string
+	lastHealAt  time.Time
+	lastHealOut string
+	lastHealErr string
 }
 
 func main() {
@@ -118,6 +123,8 @@ func main() {
 	g := &gateway{cfg: cfg}
 	g.cfg.Normalize = envBool("CUSTOMICON_NORMALIZE", true)
 	cfg.Normalize = g.cfg.Normalize // print-config 与运行逻辑保持一致
+	g.cfg.Heal = envBool("CUSTOMICON_HEAL", true)
+	cfg.Heal = g.cfg.Heal
 
 	if *showConfig {
 		out, _ := json.MarshalIndent(cfg, "", "  ")
@@ -204,6 +211,12 @@ func main() {
 				log.Printf("启动时规整 app_service: %s", strings.ReplaceAll(strings.TrimSpace(res), "\n", " | "))
 			}
 		}()
+	}
+
+	// 自愈：appcenter 升级时会按 ui/config 重建 app_service，用户自建的图标行被清掉，
+	// 页面列表就「暂无数据」。这里按 trim_sac.entry 定时补回，并给路径型条目补网关映射。
+	if g.cfg.Heal {
+		g.startHeal(time.Minute)
 	}
 
 	select {}
@@ -417,6 +430,14 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else if strings.TrimSpace(res) != "" {
 				log.Printf("后置规整 app_service: %s", strings.ReplaceAll(strings.TrimSpace(res), "\n", " | "))
 			}
+			// 新建/改过的图标可能已经被 appcenter 的对账清掉，顺手补一次
+			if g.cfg.Heal {
+				if res, err := g.healIcons(); err != nil {
+					log.Printf("后置自愈失败: %v", err)
+				} else if res != "" {
+					log.Printf("后置自愈: %s", res)
+				}
+			}
 		}()
 	}
 
@@ -439,6 +460,13 @@ func (g *gateway) serveHealth(w http.ResponseWriter) {
 		"last_out":  g.lastNormOut,
 		"last_err":  g.lastNormErr,
 	}
+	heal := map[string]any{
+		"enabled":   g.cfg.Heal,
+		"runs":      g.healCount.Load(),
+		"last_at":   g.lastHealAt.Format(time.RFC3339),
+		"last_out":  g.lastHealOut,
+		"last_err":  g.lastHealErr,
+	}
 	g.mu.Unlock()
 
 	_, distErr := os.Stat(g.cfg.DistFile)
@@ -458,6 +486,7 @@ func (g *gateway) serveHealth(w http.ResponseWriter) {
 		"body_rewrites":  g.rewrites.Load(),
 		"self_redirects": g.selfRedirect.Load(),
 		"normalize":      norm,
+		"heal":           heal,
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

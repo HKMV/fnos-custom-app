@@ -183,6 +183,28 @@ if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d appcenter -tAc
         sudo -u postgres psql -d appcenter -c \
           "select service_name, url from app_service where app_id = (select id from app where app_name = '${APP}') and url ~ '^https?://[^/:]+:[0-9]+'"
     fi
+
+    # appcenter 升级时会按 ui/config 重建 app_service，用户自建的图标行会被清掉，
+    # 页面列表查的就是这张表 —— 行数对不上就是「暂无数据」。只查裸端口会漏掉这种情况。
+    svc_n="$(sudo -u postgres psql -d appcenter -tAc \
+      "select count(*) from app_service where app_id = (select id from app where app_name = '${APP}') and service_name <> '${APP}.Application'" | tr -d '[:space:]')"
+    ent_n="$(sudo -u postgres psql -d trim_sac -tAc \
+      "select count(*) from entry where service_name like '${APP}.%' and service_name <> '${APP}.Application'" | tr -d '[:space:]')"
+    if [ "${svc_n:-x}" = "${ent_n:-y}" ]; then
+        ok "app_service 与 trim_sac.entry 的图标行数一致（${svc_n} = ${ent_n}）"
+    else
+        bad "app_service 只有 ${svc_n} 行、trim_sac.entry 有 ${ent_n} 行 —— 页面列表会「暂无数据」（数据没丢，是 appcenter 重建表时清的）"
+        info "修：bash ${APPDEST}/../tools/resurrect-icons.sh --apply；装了 2.4.4+ 后网关会自愈，等 60 秒或重启应用即可"
+    fi
+
+    nomap="$(sudo -u postgres psql -d trim_sac -tAc \
+      "select count(*) from entry where service_name like '${APP}.%' and service_name <> '${APP}.Application' and (coalesce(gateway_prefix,'') = '' or coalesce(gateway_socket,'') = '')" | tr -d '[:space:]')"
+    if [ "${nomap:-x}" = "0" ]; then
+        ok "路径型条目都带网关映射（gateway_prefix/gateway_socket）"
+    else
+        bad "${nomap} 行缺 gateway_prefix/gateway_socket —— 路径型 url 没有网关映射，桌面和 App 都解析不出来"
+        info "修：bash ${APPDEST}/../tools/resurrect-icons.sh --apply（会一并补映射）"
+    fi
 else
     info "跳过：当前用户无法免密连 appcenter 库"
 fi

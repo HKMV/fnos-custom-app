@@ -50,19 +50,19 @@ echo "rows_now = $(qs appcenter "select count(*) from app_service where app_id =
 echo "== 1. 桌面条目里待补的行（trim_sac.entry，state 已置回 running）"
 echo "$(qs trim_sac "select service_name, title, open_type, icon, url, is_admin, display_order from entry where service_name like '${APP}.%' and service_name <> '${APP}.Application' order by display_order")"
 
-echo "== 2. 生成 INSERT（从 trim_sac.entry 取 service_name/title/icon，url 按 CGI 的拼法还原）"
+echo "== 2. 生成 INSERT（从 trim_sac.entry 取 service_name/title/icon，url 按网关代理路径拼）"
 GEN="$(qs trim_sac "select format(
   'INSERT INTO app_service (app_id, service_name, title, icon, \"type\", url, default_url, is_admin, control, full_url) VALUES (%s, %L, %L, %L, %L, %L, %L, %L, %L, %L);',
   ${APPID},
   service_name,
-  title,
+  trim(both '\"' from coalesce(title, service_name)),
   replace(icon, '/app-center-static/serviceicon/${APP}/', ''),
   coalesce(open_type,'iframe'),
-  'http://\${host}:' || (url::json->>'port') || (url::json->>'path'),
-  'http://\${host}:' || (url::json->>'port') || (url::json->>'path'),
-  is_admin::text,
+  '://\${host}' || (case when url::jsonb ? 'port' then '/app/customIcon/p/' || (url::jsonb->>'port') || coalesce(url::jsonb->>'path','/') else coalesce(url::jsonb->>'path','/') end),
+  '://\${host}' || (case when url::jsonb ? 'port' then '/app/customIcon/p/' || (url::jsonb->>'port') || coalesce(url::jsonb->>'path','/') else coalesce(url::jsonb->>'path','/') end),
+  coalesce(is_admin::text, 'true'),
   '${CONTROL}',
-  coalesce(full_url,'')
+  coalesce(nullif(full_url,''), (case when url::jsonb ? 'port' then '/app/customIcon/p/' || (url::jsonb->>'port') || coalesce(url::jsonb->>'path','/') else coalesce(url::jsonb->>'path','/') end))
 ) from entry where service_name like '${APP}.%'
      and service_name <> '${APP}.Application'
  order by display_order")"
@@ -77,6 +77,8 @@ for svc in $(echo "$GEN" | sed -n "s/.*'customIcon\.\([^']*\)'.*/\1/p" | sort -u
 done
 
 if [ "$APPLY" != "1" ]; then
+    needmap="$(qs trim_sac "select count(*) from entry where service_name like '${APP}.%' and service_name <> '${APP}.Application' and (coalesce(gateway_prefix,'') = '' or coalesce(gateway_socket,'') = '')" | tr -d '[:space:]')"
+    echo "   需要补网关映射的条目: ${needmap} 行（--apply 会给它们补 gateway_prefix/gateway_socket）"
     echo
     echo "（dry-run）确认上面 4 条 INSERT 没问题后执行： bash $0 --apply"
     exit 0
@@ -95,6 +97,17 @@ qc appcenter "create table if not exists app_service_bak_${ts} as
                 select * from app_service where app_id = ${APPID};"
 echo "$GEN" > /tmp/resurrect_icons.sql
 qc appcenter "$(cat /tmp/resurrect_icons.sql | tr '\n' ' ')"
+
+echo "== 5b. 给路径型条目补网关映射（桌面/App 靠它把 /app/customIcon/... 解到本网关 socket）"
+MAP="update entry set gateway_prefix = '/app/customIcon',
+                         gateway_socket = '/var/apps/customIcon/target/customIcon.sock',
+                         update_time = now()
+                where service_name like '${APP}.%'
+                  and service_name <> '${APP}.Application'
+                  and (coalesce(gateway_prefix,'') = '' or coalesce(gateway_socket,'') = '')"
+qc trim_sac "create table if not exists entry_bak_map_${ts} as
+               select * from entry where service_name like '${APP}.%';"
+qc trim_sac "$MAP"
 
 echo "== 6. 复查"
 echo "$(qs appcenter "select id, service_name, title, \"type\" as type, icon, url, default_url, full_url, is_admin from app_service where app_id = ${APPID} order by id")"
