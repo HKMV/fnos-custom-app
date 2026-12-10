@@ -4,7 +4,7 @@
 ![Static Badge](https://img.shields.io/badge/AppName-customIcon-purple)
 ![Static Badge](https://img.shields.io/badge/DisplayName-扩展图标管理-purple)
 ![Static Badge](https://img.shields.io/badge/Distributor-MR__XIAOBO-purple)
-![Static Badge](https://img.shields.io/badge/version-2.4.2-green)
+![Static Badge](https://img.shields.io/badge/version-2.4.3-green)
 
 ### **📢 应用简介：**
 ![Logo](app/ui/images/logo.png)
@@ -40,6 +40,16 @@ v2.4.1 起网关按**老入口的世界观**跑 CGI（这是「重定向你太�
 - 若改写后的 `Location` 与当前请求地址相同（自重定向），网关自己拦下并回 502 + JSON 诊断，`app.log` 记 `自重定向已拦下`，不再把循环交给浏览器。
 - `-uri-mode` / `CUSTOMICON_URI_MODE` 可选 `legacy`（默认）/ `stripped` / `native`，用于以后换新版 `index.cgi` 时切换口径。
 
+
+v2.4.3 修「手机 App / FN Connect 打开自定义图标提示『暂无权限访问该服务』」：
+
+- 根因是图标条目指向裸端口：`http://${host}:3430/` 这类地址，FN Connect 只把 5666 上的 `/app/customIcon` 放出去，裸端口不转发，拒绝就发生在 `/usr/trim/bin/trim-connect/trim-connect` 里（`appcenter` 的 `authorization_path` 那几张表管的是共享目录授权，与中继无关，已排除）。
+- 只把地址改成相对路径不够：`/app/customIcon/?toURL=...` 是 302，手机在蜂窝网络下没有到 `192.168.10.10:<port>` 的路由，跳过去照样打不开。
+- 网关新增反向代理：`/app/customIcon/p/<port>/<rest>` -> `http://127.0.0.1:<port><rest>`，只连回环、端口来自路径，手机始终只与中继通信；HTML 自动插 `<base>` 并把 `href/src`、`url(/`、`fetch("/` 这类根绝对路径补上前缀，`Location` 与 `Set-Cookie` 的 `Path` 同步改写（去掉 `Domain`/`Secure`：局域网是 http），上游 CSP 剥掉。
+- `cmd/upgrade_callback` 升级时自动把历史裸端口行迁到 `/app/customIcon/p/<port>/`（`appcenter.app_service` 与 `trim_sac.entry` 都迁，迁前建 `*_bak_proxy_<时间戳>` 备份表，幂等）。
+- 手工迁移/回滚：`tools/proxy-migrate.sh`（默认 dry-run，`--apply` 才写库并打印回滚语句）。
+- 只读诊断：`tools/relay-compare.sh`、`relay-compare2.sh`、`relay-probe-auth.sh`、`relay-probe-url.sh`，用来对比能中继的应用与本应用的注册字段差异。
+- `tools/verify.sh` 新增：网关版本 2.4.3 断言、代理路由断言（`/p/abc/` -> 400、`/p/1/` -> 502 且正文点名 `127.0.0.1:1`）、本应用不得残留裸端口地址。
 
 v2.4.2 修「装完包之后之前创建的图标全没了」：
 

@@ -81,9 +81,9 @@ self_redirects=$(echo "$health" | sed -n 's/.*"self_redirects": \([0-9]*\).*/\1/
     info "health: workdir=$(echo "$health" | sed -n 's/.*"workdir": "\([^"]*\)".*/\1/p')"
     info "health: dist_file=$(echo "$health" | sed -n 's/.*"dist_file": "\([^"]*\)".*/\1/p')"
 
-    echo "$health" | grep -q '"version": "2.4.2-gateway"' \
-        && ok "网关是 2.4.2（REQUEST_URI 口径 + 条目状态修复版）" \
-        || bad "网关版本不是 2.4.2-gateway，可能装的是旧包"
+    echo "$health" | grep -q '"version": "2.4.3-gateway"' \
+        && ok "网关是 2.4.3（裸端口反向代理版）" \
+        || bad "网关版本不是 2.4.3-gateway，可能装的是旧包"
     echo "$health" | grep -q '"uri_mode": "legacy"' \
         && ok "health: uri_mode=legacy（交 CGI 的 REQUEST_URI 带 index.cgi 前缀）" \
         || bad "health: uri_mode 不是 legacy —— 会退回这次修掉的自重定向循环"
@@ -130,6 +130,23 @@ else
 fi
 
 echo
+echo "== 2c. 裸端口反向代理（/p/<port>/，蜂窝下靠它把图标服务带出去）"
+if command -v curl >/dev/null 2>&1; then
+    pbad="$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" "http://localhost${PREFIX}/p/abc/")"
+    [ "$pbad" = "400" ] && ok "非法端口被挡住（${PREFIX}/p/abc/ -> 400）" \
+        || bad "${PREFIX}/p/abc/ -> ${pbad}，代理路由没生效（装的可能是旧网关）"
+    pdead="$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" "http://localhost${PREFIX}/p/1/")"
+    [ "$pdead" = "502" ] && ok "端口不可达时返回 502（${PREFIX}/p/1/），代理这条路是通的" \
+        || bad "${PREFIX}/p/1/ -> ${pdead}，期望 502（回环上不该有服务）"
+    pbody="$(curl -s --unix-socket "$SOCK" "http://localhost${PREFIX}/p/1/")"
+    echo "$pbody" | grep -q '127.0.0.1:1' \
+        && ok "502 正文点名了 127.0.0.1:1，说明只连回环（不是开放代理）" \
+        || info "502 正文：$(echo "$pbody" | head -n1)"
+else
+    bad "没有 curl，无法做代理断言"
+fi
+
+echo
 echo "== 3. 网关路由（本机 5666，未登录应返回 invalid token）"
 code_legacy="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5666/cgi/ThirdParty/${APP}/index.cgi/")"
 code_gw="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5666${PREFIX}/")"
@@ -154,6 +171,18 @@ if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d appcenter -tAc
     total="$(sudo -u postgres psql -d appcenter -tAc "select count(*) from app_service")"
     mine="$(sudo -u postgres psql -d appcenter -tAc "select count(*) from app_service where url like '/app/customIcon%'")"
     info "app_service 共 ${total} 行，其中 url 以 /app/customIcon 开头 ${mine} 行"
+
+    # 裸端口是中继到不了的根因：trim-connect 只放行 /app/<name>，不放行 :3430 这类
+    bare="$(sudo -u postgres psql -d appcenter -tAc \
+      "select count(*) from app_service where app_id = (select id from app where app_name = '${APP}') and service_name <> '${APP}.Application' and url ~ '^https?://[^/:]+:[0-9]+'")"
+    if [ "$bare" = "0" ]; then
+        ok "本应用没有裸端口地址（都已迁到 /app/customIcon/p/<port>/）"
+    else
+        bad "还有 ${bare} 行是裸端口，蜂窝下点这些图标会报「暂无权限访问该服务」"
+        info "修：bash ${APPDEST}/../tools/proxy-migrate.sh --apply   （或升级重装，回调会自动迁）"
+        sudo -u postgres psql -d appcenter -c \
+          "select service_name, url from app_service where app_id = (select id from app where app_name = '${APP}') and url ~ '^https?://[^/:]+:[0-9]+'"
+    fi
 else
     info "跳过：当前用户无法免密连 appcenter 库"
 fi
@@ -173,9 +202,9 @@ fi
 echo
 echo "== 6. 还需要在浏览器里做的两件事（脚本证不了）"
 info "a) 局域网：浏览器登录后打开 http://192.168.10.10:5666${PREFIX}/ ，列表能加载、能新增图标"
-info "b) 中继：从 FN Connect 域名点桌面图标，应能打开同一个页面；"
-info "   若仍提示「暂无权限访问该服务」，说明系统端没把这个入口登记成网关入口——"
-info "   检查 ${APPDEST}/config 是否已生效（重新进入应用设置保存一次即可刷新入口）。"
+info "b) 中继：手机切蜂窝网络（关 Wi-Fi）点桌面图标，应能打开；"
+info "   报「暂无权限访问该服务」的根因是图标条目指向裸端口（trim-connect 只放行 /app/<name>），"
+info "   要看第 2c / 第 4 节的代理与裸端口断言是否 PASS。"
 
 echo
 echo "== 汇总: ${pass} PASS / ${fail} FAIL"

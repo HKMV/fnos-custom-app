@@ -61,8 +61,7 @@ psqle trim_sac "select service_name,
                   from entry
                  where service_name like '${APP}.%'
                    and service_name <> '${APP}.Application'
-                   and url like '{%'
-                   and (url::json ? 'port')
+                   and url::jsonb ? 'port'
                  order by service_name"
 
 if [ "$APPLY" = 0 ]; then
@@ -88,14 +87,13 @@ psqle appcenter "update app_service
 psqle trim_sac "update entry
                    set url = json_build_object('path',
                            '/app/customIcon/p/' || (url::json ->> 'port')
-                           || coalesce(url::json ->> 'path', '/'))::text,
+                           || coalesce(url::json ->> 'path', '/')),
                        full_url = coalesce(nullif(full_url, ''),
                            '/app/customIcon/p/' || (url::json ->> 'port')
                            || coalesce(url::json ->> 'path', '/'))
                  where service_name like '${APP}.%'
                    and service_name <> '${APP}.Application'
-                   and url like '{%'
-                   and (url::json ? 'port')"
+                   and url::jsonb ? 'port'"
 
 echo
 echo "== 6. 改动后"

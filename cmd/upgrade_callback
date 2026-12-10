@@ -26,5 +26,69 @@ restore_entry_state() {
     return 0
 }
 
+# 统一取一个可用的 psql 调用方式；成功返回 0，并把结果显示在 stdout
+psql_q() {
+    local db="$1" sql="$2"
+    if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d "$db" -tAc "select 1" >/dev/null 2>&1; then
+        sudo -n -u postgres psql -d "$db" -tAc "$sql" 2>/dev/null
+        return $?
+    fi
+    if command -v psql >/dev/null 2>&1; then
+        PGHOST=/var/run/postgresql PGUSER=postgres psql -d "$db" -tAc "$sql" 2>/dev/null
+        return $?
+    fi
+    return 1
+}
+
+# 把历史遗留的「裸端口」图标地址迁到网关相对路径：
+#   http://${host}:3430/        ->  ://${host}/app/customIcon/p/3430/
+#   http://${host}:7863/panel   ->  ://${host}/app/customIcon/p/7863/panel
+# 原因：FN Connect 只把 5666 上的 /app/customIcon 放出去，裸端口到不了手机，
+# trim-connect 会直接回「暂无权限访问该服务」。迁完由网关在 NAS 本机代转。
+# 幂等：已是相对路径的行不再匹配；迁前建备份表；任何一步失败都静默跳过。
+migrate_port_urls() {
+    local pat rep ts n
+    pat='^https?://[^/:]+:([0-9]+)(/.*)?$'
+    rep='://${host}/app/customIcon/p/\1\2'
+    ts="$(date +%Y%m%d_%H%M%S)"
+
+    # app_service
+    n="$(psql_q appcenter "select count(*) from app_service
+           where app_id = (select id from app where app_name = '${APP_NAME}')
+             and service_name <> '${APP_NAME}.Application'
+             and url ~ '^https?://[^/:]+:[0-9]+'")"
+    if [ "${n:-0}" != "0" ]; then
+        psql_q appcenter "create table app_service_bak_proxy_${ts} as table app_service" >/dev/null 2>&1
+        psql_q appcenter "update app_service
+             set url         = regexp_replace(url, '${pat}', '${rep}'),
+                 default_url = regexp_replace(default_url, '${pat}', '${rep}'),
+                 full_url    = regexp_replace(url, '${pat}', '${rep}')
+           where app_id = (select id from app where app_name = '${APP_NAME}')
+             and service_name <> '${APP_NAME}.Application'
+             and url ~ '^https?://[^/:]+:[0-9]+'" >/dev/null 2>&1
+    fi
+
+    # trim_sac.entry（桌面图标真实落库的地方之一）
+    n="$(psql_q trim_sac "select count(*) from entry
+           where service_name like '${APP_NAME}.%'
+             and service_name <> '${APP_NAME}.Application'
+             and url::jsonb ? 'port'")"
+    if [ "${n:-0}" != "0" ]; then
+        psql_q trim_sac "create table entry_bak_proxy_${ts} as table entry" >/dev/null 2>&1
+        psql_q trim_sac "update entry
+             set url = json_build_object('path',
+                            '/app/customIcon/p/' || (url::json ->> 'port')
+                            || coalesce(url::json ->> 'path', '/')),
+                 full_url = coalesce(nullif(full_url, ''),
+                            '/app/customIcon/p/' || (url::json ->> 'port')
+                            || coalesce(url::json ->> 'path', '/'))
+           where service_name like '${APP_NAME}.%'
+             and service_name <> '${APP_NAME}.Application'
+             and url::jsonb ? 'port'" >/dev/null 2>&1
+    fi
+    return 0
+}
+
 restore_entry_state
+migrate_port_urls
 exit 0
