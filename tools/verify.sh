@@ -81,9 +81,9 @@ self_redirects=$(echo "$health" | sed -n 's/.*"self_redirects": \([0-9]*\).*/\1/
     info "health: workdir=$(echo "$health" | sed -n 's/.*"workdir": "\([^"]*\)".*/\1/p')"
     info "health: dist_file=$(echo "$health" | sed -n 's/.*"dist_file": "\([^"]*\)".*/\1/p')"
 
-    echo "$health" | grep -q '"version": "2.4.1-gateway"' \
-        && ok "网关是 2.4.1（REQUEST_URI 口径修复版）" \
-        || bad "网关版本不是 2.4.1-gateway，可能装的是旧包"
+    echo "$health" | grep -q '"version": "2.4.2-gateway"' \
+        && ok "网关是 2.4.2（REQUEST_URI 口径 + 条目状态修复版）" \
+        || bad "网关版本不是 2.4.2-gateway，可能装的是旧包"
     echo "$health" | grep -q '"uri_mode": "legacy"' \
         && ok "health: uri_mode=legacy（交 CGI 的 REQUEST_URI 带 index.cgi 前缀）" \
         || bad "health: uri_mode 不是 legacy —— 会退回这次修掉的自重定向循环"

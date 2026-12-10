@@ -4,7 +4,7 @@
 ![Static Badge](https://img.shields.io/badge/AppName-customIcon-purple)
 ![Static Badge](https://img.shields.io/badge/DisplayName-扩展图标管理-purple)
 ![Static Badge](https://img.shields.io/badge/Distributor-MR__XIAOBO-purple)
-![Static Badge](https://img.shields.io/badge/version-2.4.1-green)
+![Static Badge](https://img.shields.io/badge/version-2.4.2-green)
 
 ### **📢 应用简介：**
 ![Logo](app/ui/images/logo.png)
@@ -40,6 +40,13 @@ v2.4.1 起网关按**老入口的世界观**跑 CGI（这是「重定向你太�
 - 若改写后的 `Location` 与当前请求地址相同（自重定向），网关自己拦下并回 502 + JSON 诊断，`app.log` 记 `自重定向已拦下`，不再把循环交给浏览器。
 - `-uri-mode` / `CUSTOMICON_URI_MODE` 可选 `legacy`（默认）/ `stripped` / `native`，用于以后换新版 `index.cgi` 时切换口径。
 
+
+v2.4.2 修「装完包之后之前创建的图标全没了」：
+
+- 桌面图标条目存在 `trim_sac.entry`（`appcenter.app_service` 里只有应用自身的入口，用户创建的图标不在那张表），不是数据丢失。
+- appcenter 在安装/升级应用时会把本应用「非 `config` 声明」的条目置成 `state='upgrading'`，之后不会自动恢复，桌面只渲染 `state='running'` 的条目，于是图标集体消失。
+- `cmd/install_callback`、`cmd/upgrade_callback` 现在在安装/升级后把 `service_name like 'customIcon.%'` 的条目置回 `running`（幂等、连不上库就跳过、`exit 0`）。
+- 已经被打成 `upgrading` 的老条目用 `tools/restore-icons.sh` 一次性恢复（默认 dry-run，`--apply` 才写库并先建 `entry_bak_<时间戳>` 备份表）。
 关键改动：
 
 | 位置 | 内容 |
@@ -50,6 +57,7 @@ v2.4.1 起网关按**老入口的世界观**跑 CGI（这是「重定向你太�
 | `gateway/` | 新增网关服务源码，编译产物放 `app/ui/customIcon-gateway`（安装后即 `${TRIM_APPDEST}/customIcon-gateway`） |
 | `app/dist/index.html` | SPA `<base>` 与 Vue Router base 改为 `/app/customIcon/`（用 `tools/patch-dist.py` 定点替换，可重复对账） |
 | `sql/normalize_app_service.sql` | 把库里带主机名的老绝对地址改写成相对路径 |
+| `cmd/install_callback`、`cmd/upgrade_callback` | 安装/升级后把 `trim_sac.entry` 里本应用条目的 `state` 从 `upgrading` 置回 `running` |
 
 构建与验证（详见 `tools/verify.sh`）：
 
