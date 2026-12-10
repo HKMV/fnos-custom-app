@@ -4,7 +4,7 @@
 ![Static Badge](https://img.shields.io/badge/AppName-customIcon-purple)
 ![Static Badge](https://img.shields.io/badge/DisplayName-扩展图标管理-purple)
 ![Static Badge](https://img.shields.io/badge/Distributor-MR__XIAOBO-purple)
-![Static Badge](https://img.shields.io/badge/version-2.4.3-green)
+![Static Badge](https://img.shields.io/badge/version-2.4.5-green)
 
 ### **📢 应用简介：**
 ![Logo](app/ui/images/logo.png)
@@ -40,6 +40,14 @@ v2.4.1 起网关按**老入口的世界观**跑 CGI（这是「重定向你太�
 - 若改写后的 `Location` 与当前请求地址相同（自重定向），网关自己拦下并回 502 + JSON 诊断，`app.log` 记 `自重定向已拦下`，不再把循环交给浏览器。
 - `-uri-mode` / `CUSTOMICON_URI_MODE` 可选 `legacy`（默认）/ `stripped` / `native`，用于以后换新版 `index.cgi` 时切换口径。
 
+
+v2.4.5 修「升级/重装后图标又全没了、App 里也看不到」：
+
+- 现象与 v2.4.2 同一机制，但这次查清了证据：升级时 appcenter 按 `ui/config` 重建 `appcenter.app_service`，只保留声明过的 `customIcon.Application`（实测该行 id 从 201 变 206），用户自建的图标行被删；页面列表查的就是这张表，于是「暂无数据」，而图标本体仍在 `trim_sac.entry`。
+- 同时暴露第二个问题：条目 url 已迁成 `/app/customIcon/p/<port>/` 这种路径型，但 4 行没有 `gateway_prefix`/`gateway_socket`，桌面和 App 解析不出网关，于是图标也不显示。
+- 网关新增自愈（`gateway/heal.go`）：启动时、每 60 秒、以及每次新增/改图标后，按 `trim_sac.entry` 把 `app_service` 缺的行补回（列与拼法同 `index.cgi` 的 `createService`，顺手把残留的裸端口行改写成 `/p/<port>/`），并给非 `Application` 条目补网关映射。只在缺东西时写库，幂等；`CUSTOMICON_HEAL=0` 可关。健康检查新增 `heal` 段（`runs`/`last_at`/`last_out`/`last_err`）。
+- `tools/verify.sh` 把 v2.4.3 那条「裸端口 0 行」断言换掉：行不存在时它也会 PASS，掩盖了「表被清空」。现在断言 `app_service` 与 `trim_sac.entry` 的图标行数相等，且非 `Application` 条目都带网关映射，并检查自愈确实跑过。
+- `tools/resurrect-icons.sh` 同步升级：写入 `/p/<port>/` 形式并补网关映射，恢复出来的状态直接能走中继。
 
 v2.4.3 修「手机 App / FN Connect 打开自定义图标提示『暂无权限访问该服务』」：
 

@@ -81,9 +81,18 @@ self_redirects=$(echo "$health" | sed -n 's/.*"self_redirects": \([0-9]*\).*/\1/
     info "health: workdir=$(echo "$health" | sed -n 's/.*"workdir": "\([^"]*\)".*/\1/p')"
     info "health: dist_file=$(echo "$health" | sed -n 's/.*"dist_file": "\([^"]*\)".*/\1/p')"
 
-    echo "$health" | grep -q '"version": "2.4.3-gateway"' \
-        && ok "网关是 2.4.3（裸端口反向代理版）" \
-        || bad "网关版本不是 2.4.3-gateway，可能装的是旧包"
+    echo "$health" | grep -q '"version": "2.4.5-gateway"' \
+        && ok "网关是 2.4.5（自愈 app_service + 裸端口反向代理版）" \
+        || bad "网关版本不是 2.4.5-gateway，可能装的是旧包"
+    if echo "$health" | grep -q '"heal"'; then
+        if echo "$health" | grep -qE '"runs": [1-9]'; then
+            ok "health: 自愈已跑过（$(echo "$health" | sed -n 's/.*"last_out": "\([^"]*\)".*/\1/p')）"
+        else
+            bad "health: 自愈一次都没跑过（CUSTOMICON_HEAL 被关了？或 psql 不可用）"
+        fi
+    else
+        bad "health: 没有 heal 段，网关不是 2.4.5"
+    fi
     echo "$health" | grep -q '"uri_mode": "legacy"' \
         && ok "health: uri_mode=legacy（交 CGI 的 REQUEST_URI 带 index.cgi 前缀）" \
         || bad "health: uri_mode 不是 legacy —— 会退回这次修掉的自重定向循环"
@@ -194,7 +203,7 @@ if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d appcenter -tAc
         ok "app_service 与 trim_sac.entry 的图标行数一致（${svc_n} = ${ent_n}）"
     else
         bad "app_service 只有 ${svc_n} 行、trim_sac.entry 有 ${ent_n} 行 —— 页面列表会「暂无数据」（数据没丢，是 appcenter 重建表时清的）"
-        info "修：bash ${APPDEST}/../tools/resurrect-icons.sh --apply；装了 2.4.4+ 后网关会自愈，等 60 秒或重启应用即可"
+        info "修：bash ${APPDEST}/../tools/resurrect-icons.sh --apply；装了 2.4.5+ 后网关会自愈，等 60 秒或重启应用即可"
     fi
 
     nomap="$(sudo -u postgres psql -d trim_sac -tAc \
