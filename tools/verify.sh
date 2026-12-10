@@ -21,7 +21,11 @@ bad()  { echo "FAIL  $*"; fail=$((fail+1)); }
 info() { echo "      $*"; }
 
 echo "== 1. 文件与进程"
-[ -x "${APPDEST}/customIcon-gateway" ] && ok "gateway 可执行文件存在" || bad "缺少 ${APPDEST}/customIcon-gateway"
+GW_BIN=""
+for cand in "${APPDEST}/customIcon-gateway" "${APPDEST}/ui/customIcon-gateway"; do
+    if [ -x "$cand" ]; then GW_BIN="$cand"; break; fi
+done
+[ -n "$GW_BIN" ] && ok "gateway 可执行文件存在: $GW_BIN" || bad "缺少 customIcon-gateway（${APPDEST} 与 ${APPDEST}/ui 都没有可执行位）"
 if [ -f "$PIDFILE" ] && kill -0 "$(head -n1 "$PIDFILE" | tr -d '[:space:]')" 2>/dev/null; then
     ok "进程在跑 pid=$(head -n1 "$PIDFILE")"
 else

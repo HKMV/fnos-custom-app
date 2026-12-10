@@ -115,6 +115,11 @@ func main() {
 	}
 
 	log.Printf("version=%s prefix=%s appdest=%s cgi=%s workdir=%s", version, cfg.Prefix, cfg.AppDest, cfg.CGIPath, cfg.WorkDir)
+
+	// fpk 在 Windows 上构建时文件会落成 666（没有执行位），这里确保 index.cgi 可执行
+	if err := os.Chmod(cfg.CGIPath, 0o755); err != nil {
+		log.Printf("警告: chmod %s 失败: %v", cfg.CGIPath, err)
+	}
 	if _, err := os.Stat(filepath.Join(cfg.WorkDir, "dist", "index.html")); err != nil {
 		log.Printf("警告: 未找到 %s（SPA 可能不在预期目录）", filepath.Join(cfg.WorkDir, "dist", "index.html"))
 	}
@@ -217,13 +222,27 @@ func resolveConfig(appDest, cgiPath, prefix, socket, listen string) (config, err
 	if cfg.CGIPath == "" {
 		return cfg, fmt.Errorf("在 %s 下找不到 index.cgi（试过 index.cgi、ui/index.cgi、server/index.cgi）", cfg.AppDest)
 	}
-	cfg.WorkDir = filepath.Dir(cfg.CGIPath)
+	cfg.WorkDir = pickWorkDir(cfg.AppDest, cfg.CGIPath)
 
 	if socket == "" {
 		socket = filepath.Join(cfg.AppDest, socketName)
 	}
 	cfg.Socket = socket
 	return cfg, nil
+}
+
+// pickWorkDir 决定 CGI 的工作目录：优先 dist/index.html 所在的那一层。
+// fpk 安装后的真实布局是 ${TRIM_APPDEST}/ui/index.cgi + ${TRIM_APPDEST}/dist/index.html
+// （app/ui/* -> target/ui/*，app/dist -> target/dist），所以不能直接取 CGI 所在目录，
+// 否则 SPA 找不到 dist/。
+func pickWorkDir(appDest, cgiPath string) string {
+	cgiDir := filepath.Dir(cgiPath)
+	for _, c := range []string{appDest, filepath.Join(appDest, "ui"), cgiDir, filepath.Dir(cgiDir)} {
+		if _, err := os.Stat(filepath.Join(c, "dist", "index.html")); err == nil {
+			return c
+		}
+	}
+	return cgiDir
 }
 
 func splitListen(s string) (network, addr string) {

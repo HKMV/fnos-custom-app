@@ -31,6 +31,8 @@
 图标点击 /app/customIcon/?toURL=<目标>   →   302 到目标地址（相对路径，不写死主机名）
 ```
 
+安装后的真实布局（fnpack 打出来的结构）：`${TRIM_APPDEST}/ui/index.cgi`（原二进制）、`${TRIM_APPDEST}/ui/customIcon-gateway`、`${TRIM_APPDEST}/dist/index.html`（SPA）、socket 在 `${TRIM_APPDEST}/customIcon.sock`。网关以 `dist/index.html` 所在层作为 CGI 工作目录（不是 CGI 同级目录）。
+
 关键改动：
 
 | 位置 | 内容 |
