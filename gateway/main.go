@@ -42,11 +42,27 @@ const (
 	// legacyPrefix 是历史入口前缀（trim_http_cgi 托管），需要从任何响应里抹掉。
 	legacyPrefix = "/cgi/ThirdParty/customIcon/index.cgi"
 
+	// legacyScript 是 index.cgi 自己认的路由根。反汇编确认它的 handleRequest 第一件事是
+	// strings.SplitN(r.URL.Path, "index.cgi", 2)：切不出 2 段（或第 2 段为空）就直接
+	// fmt.Fprintf(os.Stdout, "Status: 302 Found\r\nLocation: /cgi/ThirdParty/customIcon/index.cgi/\r\n\r\n")。
+	// 所以交给 CGI 的 REQUEST_URI 必须始终带上这个前缀，否则浏览器会看到自重定向循环
+	// （ERR_TOO_MANY_REDIRECTS）。见 uriModeLegacy。
+	legacyScript = legacyPrefix
+
 	socketName = "customIcon.sock"
 	binaryName = "customIcon-gateway"
 
 	maxBodyBytes = 32 << 20
 	maxCGIWait   = 120 * time.Second
+
+	// uriModeLegacy：默认档。对 CGI 谎报成老世界（REQUEST_URI/SCRIPT_NAME 都带 index.cgi，
+	// PATH_INFO 是剥掉网关前缀后的业务路径），出站的 Location 与响应体再改写成网关前缀。
+	uriModeLegacy = "legacy"
+	// uriModeStripped：让 CGI 只看到 /services 这种业务路径（备档，用于 index.cgi 换成
+	// 「按 REQUEST_URI 前缀匹配」的新版本时）。
+	uriModeStripped = "stripped"
+	// uriModeNative：原样透传网关路径（历史上默认行为，会被上面的 302 分支打成循环）。
+	uriModeNative = "native"
 )
 
 var (
@@ -56,19 +72,22 @@ var (
 type config struct {
 	AppDest   string // ${TRIM_APPDEST}，通常是 /var/apps/customIcon/target
 	CGIPath   string // index.cgi 的实际位置
-	WorkDir   string // CGI 的工作目录（dist/、images/ 的相对根）
+	WorkDir   string // CGI 的工作目录（它用 "../dist/..." 这种相对路径找 SPA）
+	DistFile  string // 解析后的 dist/index.html 绝对路径（诊断用）
 	Prefix    string // /app/customIcon
 	Socket    string // unix socket 路径
 	Listen    string // 额外监听，如 tcp:127.0.0.1:18080（调试用，可空）
+	URIMode   string // 交给 CGI 的 REQUEST_URI 口径：legacy(默认) / stripped / native
 	Normalize bool   // 是否规整 app_service 里的图标地址
 }
 
 type gateway struct {
 	cfg config
 
-	reqCount   atomic.Int64
-	cgiErrors  atomic.Int64
-	rewrites   atomic.Int64
+	reqCount     atomic.Int64
+	cgiErrors    atomic.Int64
+	rewrites     atomic.Int64
+	selfRedirect atomic.Int64
 
 	mu          sync.Mutex
 	lastNormAt  time.Time
@@ -87,12 +106,14 @@ func main() {
 	listenFlag := flag.String("listen", firstNonEmpty(os.Getenv("CUSTOMICON_LISTEN"), ""), "额外监听地址，例 tcp:127.0.0.1:18080 或 unix:/tmp/x.sock")
 	normalizeOnce := flag.Bool("normalize-once", false, "只执行一次 app_service 地址规整后退出")
 	showConfig := flag.Bool("print-config", false, "打印解析后的配置后退出")
+	uriMode := flag.String("uri-mode", firstNonEmpty(os.Getenv("CUSTOMICON_URI_MODE"), uriModeLegacy), "交给 CGI 的 REQUEST_URI 口径：legacy(默认) / stripped / native")
 	flag.Parse()
 
 	cfg, err := resolveConfig(*appDest, *cgiFlag, *prefixFlag, *sockFlag, *listenFlag)
 	if err != nil {
 		log.Fatalf("配置解析失败: %v", err)
 	}
+	cfg.URIMode = normalizeURIMode(*uriMode)
 
 	g := &gateway{cfg: cfg}
 	g.cfg.Normalize = envBool("CUSTOMICON_NORMALIZE", true)
@@ -114,14 +135,15 @@ func main() {
 		return
 	}
 
-	log.Printf("version=%s prefix=%s appdest=%s cgi=%s workdir=%s", version, cfg.Prefix, cfg.AppDest, cfg.CGIPath, cfg.WorkDir)
+	log.Printf("version=%s prefix=%s uri_mode=%s appdest=%s cgi=%s workdir=%s dist=%s",
+		version, cfg.Prefix, cfg.URIMode, cfg.AppDest, cfg.CGIPath, cfg.WorkDir, cfg.DistFile)
 
 	// fpk 在 Windows 上构建时文件会落成 666（没有执行位），这里确保 index.cgi 可执行
 	if err := os.Chmod(cfg.CGIPath, 0o755); err != nil {
 		log.Printf("警告: chmod %s 失败: %v", cfg.CGIPath, err)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.WorkDir, "dist", "index.html")); err != nil {
-		log.Printf("警告: 未找到 %s（SPA 可能不在预期目录）", filepath.Join(cfg.WorkDir, "dist", "index.html"))
+	if _, err := os.Stat(cfg.DistFile); err != nil {
+		log.Printf("警告: 未找到 %s（CGI 用 ../dist 找 SPA，工作目录可能不对）", cfg.DistFile)
 	}
 
 	// 网关转发入口：unix socket（先绑定，规整库放到后面，避免 psql 慢导致启动判失败）
@@ -133,22 +155,31 @@ func main() {
 	}
 	ln, err := net.Listen("unix", cfg.Socket)
 	if err != nil {
-		log.Fatalf("监听 %s 失败: %v", cfg.Socket, err)
+		// Windows 上没有 unix socket：仅当显式给了 -listen 调试地址时才降级继续
+		if cfg.Listen == "" {
+			log.Fatalf("监听 %s 失败: %v", cfg.Socket, err)
+		}
+		log.Printf("警告: unix socket 不可用（%v），仅使用调试监听 %s", err, cfg.Listen)
+		ln = nil
 	}
-	if err := os.Chmod(cfg.Socket, 0o666); err != nil {
-		log.Printf("警告: chmod socket 失败: %v", err)
+	if ln != nil {
+		if err := os.Chmod(cfg.Socket, 0o666); err != nil {
+			log.Printf("警告: chmod socket 失败: %v", err)
+		}
+		log.Printf("已监听 unix socket: %s", cfg.Socket)
 	}
-	log.Printf("已监听 unix socket: %s", cfg.Socket)
 
 	srv := &http.Server{
 		Handler:           g,
 		ReadHeaderTimeout: 30 * time.Second,
 	}
-	go func() {
-		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("socket 服务退出: %v", err)
-		}
-	}()
+	if ln != nil {
+		go func() {
+			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatalf("socket 服务退出: %v", err)
+			}
+		}()
+	}
 
 	if cfg.Listen != "" {
 		network, addr := splitListen(cfg.Listen)
@@ -222,7 +253,12 @@ func resolveConfig(appDest, cgiPath, prefix, socket, listen string) (config, err
 	if cfg.CGIPath == "" {
 		return cfg, fmt.Errorf("在 %s 下找不到 index.cgi（试过 index.cgi、ui/index.cgi、server/index.cgi）", cfg.AppDest)
 	}
-	cfg.WorkDir = pickWorkDir(cfg.AppDest, cfg.CGIPath)
+	absCGI, err := filepath.Abs(cfg.CGIPath)
+	if err != nil {
+		return cfg, err
+	}
+	cfg.CGIPath = absCGI
+	cfg.WorkDir, cfg.DistFile = pickWorkDir(cfg.AppDest, cfg.CGIPath)
 
 	if socket == "" {
 		socket = filepath.Join(cfg.AppDest, socketName)
@@ -231,18 +267,55 @@ func resolveConfig(appDest, cgiPath, prefix, socket, listen string) (config, err
 	return cfg, nil
 }
 
-// pickWorkDir 决定 CGI 的工作目录：优先 dist/index.html 所在的那一层。
-// fpk 安装后的真实布局是 ${TRIM_APPDEST}/ui/index.cgi + ${TRIM_APPDEST}/dist/index.html
-// （app/ui/* -> target/ui/*，app/dist -> target/dist），所以不能直接取 CGI 所在目录，
-// 否则 SPA 找不到 dist/。
-func pickWorkDir(appDest, cgiPath string) string {
+// pickWorkDir 决定 CGI 的工作目录。反汇编确认 index.cgi 读静态资源用的是相对路径
+// "../dist/index.html"（根路径）与 "../dist" + 业务路径（其它静态文件），
+// 因此工作目录必须是 index.cgi 所在目录（安装后 ${TRIM_APPDEST}/ui），
+// 这样 ../dist 才落在 ${TRIM_APPDEST}/dist。
+// 不能取 ${TRIM_APPDEST}：那时 ../dist 会指到 ${TRIM_PKGVAR}/dist，SPA 直接 500。
+func pickWorkDir(appDest, cgiPath string) (workDir, distFile string) {
 	cgiDir := filepath.Dir(cgiPath)
-	for _, c := range []string{appDest, filepath.Join(appDest, "ui"), cgiDir, filepath.Dir(cgiDir)} {
-		if _, err := os.Stat(filepath.Join(c, "dist", "index.html")); err == nil {
-			return c
+	seen := map[string]bool{}
+	var cands []string
+	for _, c := range []string{cgiDir, filepath.Dir(cgiDir), appDest} {
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		cands = append(cands, c)
+	}
+	// 优先选「../dist/index.html 存在」的那一层，这就是 CGI 眼里的相对根
+	for _, c := range cands {
+		p := filepath.Clean(filepath.Join(c, "..", "dist", "index.html"))
+		if fileExists(p) {
+			return c, p
 		}
 	}
-	return cgiDir
+	// 退一步：本身就有 dist/ 的目录（历史布局）
+	for _, c := range cands {
+		p := filepath.Join(c, "dist", "index.html")
+		if fileExists(p) {
+			return c, p
+		}
+	}
+	return cgiDir, filepath.Clean(filepath.Join(cgiDir, "..", "dist", "index.html"))
+}
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+func normalizeURIMode(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case uriModeStripped:
+		return uriModeStripped
+	case uriModeNative:
+		return uriModeNative
+	case "", uriModeLegacy:
+		return uriModeLegacy
+	}
+	log.Printf("未知的 CUSTOMICON_URI_MODE=%q，按 %s 处理", v, uriModeLegacy)
+	return uriModeLegacy
 }
 
 func splitListen(s string) (network, addr string) {
@@ -287,15 +360,43 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if pathInfo == "" {
 		pathInfo = "/"
 	}
+	if !strings.HasPrefix(pathInfo, "/") {
+		pathInfo = "/" + pathInfo
+	}
 
 	if pathInfo == "/__gateway/health" {
 		g.serveHealth(w)
 		return
 	}
 
+	// index.cgi 用 "../dist" + 业务路径直接读文件，这里挡住 ../ 穿越（历史实现没挡）
+	if hasDotDot(pathInfo) {
+		http.Error(w, "gateway: 非法路径", http.StatusBadRequest)
+		return
+	}
+
 	status, hdr, body, err := g.callCGI(r, pathInfo)
 	if err != nil {
 		g.cgiErrors.Add(1)
+		var loop *redirectLoopError
+		if errors.As(err, &loop) {
+			// 绝不把循环抛给浏览器：给一份能直接贴出来的诊断
+			log.Printf("自重定向已拦下 %s %s（CGI 302 到 %s 后又被改写成 %s）", r.Method, pathInfo, loop.Location, loop.Rewritten)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error":        "redirect_loop",
+				"message":      "index.cgi 把请求 302 回了同一个地址，网关已拦截（不再让浏览器转圈）",
+				"request_path": pathInfo,
+				"uri_mode":     g.cfg.URIMode,
+				"cgi_uri":      loop.SentURI,
+				"cgi_location": loop.Location,
+				"rewritten":    loop.Rewritten,
+				"hint":         "通常是 REQUEST_URI 少了 index.cgi 前缀或 CGI 工作目录不对；查看 app.log",
+			})
+			return
+		}
 		log.Printf("CGI 执行失败 %s %s: %v", r.Method, pathInfo, err)
 		http.Error(w, "gateway: "+err.Error(), http.StatusBadGateway)
 		return
@@ -334,20 +435,23 @@ func (g *gateway) serveHealth(w http.ResponseWriter) {
 	}
 	g.mu.Unlock()
 
-	_, distErr := os.Stat(filepath.Join(g.cfg.WorkDir, "dist", "index.html"))
+	_, distErr := os.Stat(g.cfg.DistFile)
 	payload := map[string]any{
-		"version":         version,
-		"prefix":          g.cfg.Prefix,
-		"legacy_prefix":   legacyPrefix,
-		"appdest":         g.cfg.AppDest,
-		"cgi":             g.cfg.CGIPath,
-		"workdir":         g.cfg.WorkDir,
-		"socket":          g.cfg.Socket,
-		"dist_present":    distErr == nil,
-		"requests":        g.reqCount.Load(),
-		"cgi_errors":      g.cgiErrors.Load(),
-		"body_rewrites":   g.rewrites.Load(),
-		"normalize":       norm,
+		"version":        version,
+		"prefix":         g.cfg.Prefix,
+		"legacy_prefix":  legacyPrefix,
+		"uri_mode":       g.cfg.URIMode,
+		"appdest":        g.cfg.AppDest,
+		"cgi":            g.cfg.CGIPath,
+		"workdir":        g.cfg.WorkDir,
+		"dist_file":      g.cfg.DistFile,
+		"socket":         g.cfg.Socket,
+		"dist_present":   distErr == nil,
+		"requests":       g.reqCount.Load(),
+		"cgi_errors":     g.cgiErrors.Load(),
+		"body_rewrites":  g.rewrites.Load(),
+		"self_redirects": g.selfRedirect.Load(),
+		"normalize":      norm,
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -367,6 +471,9 @@ func (g *gateway) callCGI(r *http.Request, pathInfo string) (int, http.Header, [
 		body = b
 	}
 
+	// 交给 CGI 的「世界观」：默认按老入口还原，让 index.cgi 走它本来能跑的那条分支
+	cgiURI, scriptName, cgiPathInfo := g.cgiTarget(r, pathInfo)
+
 	env := []string{
 		"GATEWAY_INTERFACE=CGI/1.1",
 		"SERVER_SOFTWARE=" + binaryName + "/" + version,
@@ -375,12 +482,12 @@ func (g *gateway) callCGI(r *http.Request, pathInfo string) (int, http.Header, [
 		"SERVER_PORT=80",
 		"REMOTE_ADDR=" + hostOnly(r.RemoteAddr),
 		"REQUEST_METHOD=" + r.Method,
-		"REQUEST_URI=" + requestURIFor(r, pathInfo),
+		"REQUEST_URI=" + cgiURI,
 		"QUERY_STRING=" + r.URL.RawQuery,
-		"SCRIPT_NAME=" + g.cfg.Prefix,
+		"SCRIPT_NAME=" + scriptName,
 		"SCRIPT_FILENAME=" + g.cfg.CGIPath,
-		"PATH_INFO=" + pathInfo,
-		"PATH_TRANSLATED=" + filepath.Join(g.cfg.WorkDir, filepath.FromSlash(strings.TrimPrefix(pathInfo, "/"))),
+		"PATH_INFO=" + cgiPathInfo,
+		"PATH_TRANSLATED=" + filepath.Join(g.cfg.WorkDir, filepath.FromSlash(strings.TrimPrefix(cgiPathInfo, "/"))),
 		"DOCUMENT_ROOT=" + g.cfg.WorkDir,
 		"HTTP_HOST=" + r.Host,
 	}
@@ -435,17 +542,91 @@ func (g *gateway) callCGI(r *http.Request, pathInfo string) (int, http.Header, [
 		return 0, nil, nil, err
 	}
 
-	rewriteLocation(hdr, g.cfg.Prefix)
-	rewrote := false
+	// 出站 Location 改写 + 自重定向拦截：
+	// index.cgi 在「REQUEST_URI 里没有 index.cgi」时会 302 到老入口，改写后就等于当前地址，
+	// 浏览器会一直转圈（ERR_TOO_MANY_REDIRECTS）。这里一旦发现就内部拦下，给 502 + 诊断。
+	if loc := hdr.Get("Location"); loc != "" {
+		newLoc := rewriteURL(loc, g.cfg.Prefix)
+		hdr.Set("Location", newLoc)
+		reqTarget := g.cfg.Prefix + pathInfo
+		if r.URL.RawQuery != "" {
+			reqTarget += "?" + r.URL.RawQuery
+		}
+		if isRedirect(status) && sameTarget(newLoc, reqTarget) {
+			g.selfRedirect.Add(1)
+			return 0, nil, nil, &redirectLoopError{SentURI: cgiURI, Location: loc, Rewritten: newLoc}
+		}
+	}
+	if isRedirect(status) || envBool("CUSTOMICON_DEBUG", false) {
+		log.Printf("%s %s -> %d cgi_uri=%q location=%q", r.Method, pathInfo, status, cgiURI, hdr.Get("Location"))
+	}
+
 	if isRewritable(hdr.Get("Content-Type")) && bytes.Contains(respBody, []byte(legacyPrefix)) {
 		respBody = bytes.ReplaceAll(respBody, []byte(legacyPrefix), []byte(g.cfg.Prefix))
 		hdr.Del("Content-Length")
 		hdr.Set("Content-Length", fmt.Sprint(len(respBody)))
-		rewrote = true
 		g.rewrites.Add(1)
 	}
-	_ = rewrote
 	return status, hdr, respBody, nil
+}
+
+// cgiTarget 按 uri_mode 决定 CGI 看到的 REQUEST_URI / SCRIPT_NAME / PATH_INFO。
+// legacy（默认）：完全模拟 trim_http_cgi 时代的老入口 —— index.cgi 里的
+// strings.SplitN(r.URL.Path, "index.cgi", 2) 才有 2 段，业务分支与静态文件才走得通。
+func (g *gateway) cgiTarget(r *http.Request, pathInfo string) (uri, scriptName, cgiPathInfo string) {
+	cgiPathInfo = "/" + strings.TrimPrefix(pathInfo, "/")
+
+	switch g.cfg.URIMode {
+	case uriModeStripped:
+		uri = cgiPathInfo
+		scriptName = g.cfg.Prefix
+	case uriModeNative:
+		return r.URL.RequestURI(), g.cfg.Prefix, cgiPathInfo
+	default: // uriModeLegacy
+		uri = legacyScript + cgiPathInfo
+		scriptName = legacyScript
+	}
+	if r.URL.RawQuery != "" {
+		uri += "?" + r.URL.RawQuery
+	}
+	return uri, scriptName, cgiPathInfo
+}
+
+type redirectLoopError struct {
+	SentURI   string
+	Location  string
+	Rewritten string
+}
+
+func (e *redirectLoopError) Error() string {
+	return fmt.Sprintf("自重定向循环: 发出去 %q，CGI 又 302 到 %q（改写后 %q）", e.SentURI, e.Location, e.Rewritten)
+}
+
+func isRedirect(status int) bool { return status >= 300 && status < 400 }
+
+// sameTarget 判断跳转目标是不是就是浏览器刚请求的那一个地址（含查询串，忽略尾斜杠差异）。
+func sameTarget(loc, reqTarget string) bool {
+	lu, err := url.Parse(loc)
+	if err != nil {
+		return false
+	}
+	ru, err := url.Parse(reqTarget)
+	if err != nil {
+		return false
+	}
+	if lu.RawQuery != ru.RawQuery {
+		return false
+	}
+	return strings.TrimRight(lu.Path, "/") == strings.TrimRight(ru.Path, "/")
+}
+
+func hasDotDot(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func parseCGI(raw []byte) (int, http.Header, []byte, error) {
@@ -496,14 +677,6 @@ func atoiPrefix(v string) int {
 	return n
 }
 
-func rewriteLocation(hdr http.Header, prefix string) {
-	loc := hdr.Get("Location")
-	if loc == "" {
-		return
-	}
-	hdr.Set("Location", rewriteURL(loc, prefix))
-}
-
 func rewriteURL(loc, prefix string) string {
 	if strings.HasPrefix(loc, legacyPrefix) {
 		return prefix + strings.TrimPrefix(loc, legacyPrefix)
@@ -535,21 +708,6 @@ func isHopByHop(h string) bool {
 
 func headerEnvName(h string) string {
 	return strings.ToUpper(strings.ReplaceAll(h, "-", "_"))
-}
-
-// requestURIFor 决定交给 CGI 的 REQUEST_URI。
-// 默认给完整网关路径（SCRIPT_NAME 同为网关前缀，TrimPrefix 后仍是业务路径）；
-// 如果 index.cgi 内部直接用 REQUEST_URI 做路由前缀匹配，可设 CUSTOMICON_URI_MODE=stripped
-// 让它只看到 /services 这类业务路径。
-func requestURIFor(r *http.Request, pathInfo string) string {
-	if strings.EqualFold(os.Getenv("CUSTOMICON_URI_MODE"), "stripped") {
-		uri := pathInfo
-		if r.URL.RawQuery != "" {
-			uri += "?" + r.URL.RawQuery
-		}
-		return uri
-	}
-	return r.URL.RequestURI()
 }
 
 func hostOnly(h string) string {

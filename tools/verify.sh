@@ -42,25 +42,53 @@ echo "== 2. socket 直连（不经过网关，证明服务本身健康）"
 if command -v curl >/dev/null 2>&1; then
     health="$(curl -s --unix-socket "$SOCK" "http://localhost${PREFIX}/__gateway/health")"
     if echo "$health" | grep -q '"dist_present": true'; then
-        ok "health: dist_present=true（SPA 目录与 CGI 同级，正常）"
+        ok "health: dist_present=true（CGI 用 ../dist 找得到 SPA）"
     else
-        bad "health: dist_present 不是 true，SPA 可能不在 CGI 同级目录"
+        bad "health: dist_present 不是 true，工作目录可能不对（应为 index.cgi 所在目录）"
         info "$(echo "$health" | tr -d '\n' | cut -c1-400)"
     fi
-    echo "$health" | grep -q '"legacy_prefix"' && ok "health 有 legacy_prefix 字段（版本 ${health##*version}）"
+    echo "$health" | grep -q '"uri_mode": "legacy"' \
+        && ok "health: uri_mode=legacy（交 CGI 的 REQUEST_URI 带 index.cgi 前缀）" \
+        || bad "health: uri_mode 不是 legacy —— 会退回这次修掉的自重定向循环"
+    if echo "$health" | grep -q '"self_redirects": 0'; then
+        ok "health: self_redirects=0（没有出现过自重定向）"
+    else
+        bad "health: 出现自重定向（见 app.log 的「自重定向已拦下」）"
+        info "$(echo "$health" | tr -d '\n' | cut -c1-400)"
+    fi
+
     root_code="$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" "http://localhost${PREFIX}/")"
-    [ "$root_code" = "200" ] && ok "GET ${PREFIX}/ -> 200" || bad "GET ${PREFIX}/ -> ${root_code}"
+    [ "$root_code" = "200" ] && ok "GET ${PREFIX}/ -> 200（不再 302 转圈）" || bad "GET ${PREFIX}/ -> ${root_code}"
+    code2="$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" "http://localhost${PREFIX}")"
+    [ "$code2" = "200" ] && ok "GET ${PREFIX}（无尾斜杠）-> 200" || bad "GET ${PREFIX} -> ${code2}"
     loc="$(curl -s -D - -o /dev/null --unix-socket "$SOCK" "http://localhost${PREFIX}/" | grep -i '^location:')"
     if echo "$loc" | grep -q '/cgi/ThirdParty'; then
         bad "响应里还有老前缀 Location: $loc"
     else
         ok "Location 已改写（或没有跳转）: ${loc:-无}"
     fi
+
+    # SPA 静态资源：证明 CGI 的 ../dist 解析是对的（否则页面只有空壳）
+    asset="$(curl -s --unix-socket "$SOCK" "http://localhost${PREFIX}/" | grep -o '/app/customIcon/assets/[^"'"'"']*' | head -n1)"
+    if [ -n "$asset" ]; then
+        acode="$(curl -s -o /dev/null -w '%{http_code}' --unix-socket "$SOCK" "http://localhost${asset}")"
+        [ "$acode" = "200" ] && ok "静态资源 ${asset} -> 200" || bad "静态资源 ${asset} -> ${acode}（CGI 工作目录不对）"
+    else
+        info "index.html 里没抓到 /assets/ 引用，跳过静态资源断言"
+    fi
 else
     bad "没有 curl，无法做 socket 级断言"
 fi
 
 echo
+echo "== 2b. 自重定向拦截（不该发生；发生了会在 app.log 留证据）"
+if [ -f "$LOGFILE" ] && grep -q '自重定向已拦下' "$LOGFILE"; then
+    bad "app.log 里出现了「自重定向已拦下」，说明还有请求在兜圈子:"
+    grep '自重定向已拦下' "$LOGFILE" | tail -n 3 | sed 's/^/      /'
+else
+    ok "app.log 没有自重定向拦截记录"
+fi
+
 echo "== 3. 网关路由（本机 5666，未登录应返回 invalid token）"
 code_legacy="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5666/cgi/ThirdParty/${APP}/index.cgi/")"
 code_gw="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5666${PREFIX}/")"
