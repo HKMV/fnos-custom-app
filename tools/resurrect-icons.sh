@@ -44,14 +44,11 @@ CONTROL='{"show":0,"showRoute":0,"auth":0,"port":1,"path":1,"fullUrl":1,"accessP
 
 echo "== 0. 现状"
 echo "app_id = ${APPID}   APPDEST = ${APPDEST}"
-qc appcenter "select id, service_name, title, \"type\" as type, icon, url, default_url, is_admin
-                from app_service where app_id = ${APPID} order by id;"
-qc appcenter "select count(*) as rows_now from app_service where app_id = ${APPID};"
+echo "$(qs appcenter "select id, service_name, title, \"type\" as type, icon, url, default_url, is_admin from app_service where app_id = ${APPID} order by id")"
+echo "rows_now = $(qs appcenter "select count(*) from app_service where app_id = ${APPID}")"
 
 echo "== 1. 桌面条目里待补的行（trim_sac.entry，state 已置回 running）"
-qc trim_sac "select service_name, title, open_type, icon, url, is_admin, display_order
-               from entry where service_name like '${APP}.%'
-                and service_name <> '${APP}.Application' order by display_order;"
+echo "$(qs trim_sac "select service_name, title, open_type, icon, url, is_admin, display_order from entry where service_name like '${APP}.%' and service_name <> '${APP}.Application' order by display_order")"
 
 echo "== 2. 生成 INSERT（从 trim_sac.entry 取 service_name/title/icon，url 按 CGI 的拼法还原）"
 GEN="$(qs trim_sac "select format(
@@ -100,8 +97,7 @@ echo "$GEN" > /tmp/resurrect_icons.sql
 qc appcenter "$(cat /tmp/resurrect_icons.sql | tr '\n' ' ')"
 
 echo "== 6. 复查"
-qc appcenter "select id, service_name, title, \"type\" as type, icon, url, default_url, full_url, is_admin
-                from app_service where app_id = ${APPID} order by id;"
+echo "$(qs appcenter "select id, service_name, title, \"type\" as type, icon, url, default_url, full_url, is_admin from app_service where app_id = ${APPID} order by id")"
 
 cat <<'TIP'
 

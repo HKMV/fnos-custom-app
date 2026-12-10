@@ -1,0 +1,36 @@
+hkmv@MuShu-NAS:/vol1/1000/temp/tools$ sudo bash ./resurrect-icons.sh --apply                                                       
+== 0. 现状
+app_id = 54   APPDEST = /vol1/@appcenter/customIcon
+ rows_now 
+----------
+        1
+(1 row)
+
+== 1. 桌面条目里待补的行（trim_sac.entry，state 已置回 running）
+== 2. 生成 INSERT（从 trim_sac.entry 取 service_name/title/icon，url 按 CGI 的拼法还原）
+INSERT INTO app_service (app_id, service_name, title, icon, "type", url, default_url, is_admin, control, full_url) VALUES (54, 'customIcon.magpie', '"magpie"', 'ui/images/magpie.png', 'iframe', 'http://${host}:3430/', 'http://${host}:3430/', 'true', '{"show":0,"showRoute":0,"auth":0,"port":1,"path":1,"fullUrl":1,"accessPerm":"editable","portPerm":"readonly","pathPerm":"readonly","fullUrlPerm":"editable"}', '');
+INSERT INTO app_service (app_id, service_name, title, icon, "type", url, default_url, is_admin, control, full_url) VALUES (54, 'customIcon.workbody2api', '"workbody2api"', 'ui/images/workbody2api.png', 'iframe', 'http://${host}:7863/panel', 'http://${host}:7863/panel', 'true', '{"show":0,"showRoute":0,"auth":0,"port":1,"path":1,"fullUrl":1,"accessPerm":"editable","portPerm":"readonly","pathPerm":"readonly","fullUrlPerm":"editable"}', '');
+INSERT INTO app_service (app_id, service_name, title, icon, "type", url, default_url, is_admin, control, full_url) VALUES (54, 'customIcon.UZN', '"UZN"', 'ui/images/UZN.png', 'iframe', 'http://${host}:666/', 'http://${host}:666/', 'true', '{"show":0,"showRoute":0,"auth":0,"port":1,"path":1,"fullUrl":1,"accessPerm":"editable","portPerm":"readonly","pathPerm":"readonly","fullUrlPerm":"editable"}', '');
+INSERT INTO app_service (app_id, service_name, title, icon, "type", url, default_url, is_admin, control, full_url) VALUES (54, 'customIcon.clash-party', '"clash-party"', 'ui/images/clash-party.png', 'iframe', 'http://${host}:9090/', 'http://${host}:9090/', 'true', '{"show":0,"showRoute":0,"auth":0,"port":1,"path":1,"fullUrl":1,"accessPerm":"editable","portPerm":"readonly","pathPerm":"readonly","fullUrlPerm":"editable"}', '');
+== 3. 图标文件检查（缺文件的话补了行也是裂图）
+MISSING /vol1/@appcenter/customIcon/ui/images/clash-party.png
+MISSING /vol1/@appcenter/customIcon/ui/images/magpie.png
+MISSING /vol1/@appcenter/customIcon/ui/images/UZN.png
+MISSING /vol1/@appcenter/customIcon/ui/images/workbody2api.png
+== 4. 重复检查
+== 5. 备份 + 写入
+SELECT 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+== 6. 复查
+
+下一步：
+  1. 浏览器 Ctrl+F5 刷页面，列表应该回来 4 条（图标预览可能还是裂的，见下）。
+  2. 把 4 张原图放到 ${APPDEST}/ui/images/ 下（文件名必须与 service_name 的后缀一致）：
+       scp magpie.png workbody2api.png UZN.png clash-party.png  hkmv@192.168.10.10:/tmp/icons/
+       sudo cp /tmp/icons/*.png /vol1/@appcenter/customIcon/ui/images/
+       sudo chown root:root /vol1/@appcenter/customIcon/ui/images/*.png
+       sudo chmod 644 /vol1/@appcenter/customIcon/ui/images/*.png
+  3. 页面右上角点一次「重载服务」刷新图标缓存。
