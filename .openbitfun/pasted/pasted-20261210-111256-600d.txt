@@ -1,0 +1,16 @@
+hkmv@MuShu-NAS:/vol1/1000/temp/tools$ bash /tmp/verify.sh; echo ---; tail -n 60 /var/apps/customIcon/var/app.log
+bash: /tmp/verify.sh: No such file or directory
+---
+2026-12-10 09:16:59 - status 发现未运行，尝试自动拉起
+2026-12-10 09:16:59 - start: /vol1/@appcenter/customIcon/ui/customIcon-gateway  prefix=/app/customIcon  socket=/vol1/@appcenter/customIcon/customIcon.sock
+customIcon-gateway: version=2.4.0-gateway prefix=/app/customIcon appdest=/vol1/@appcenter/customIcon cgi=/vol1/@appcenter/customIcon/ui/index.cgi workdir=/vol1/@appcenter/customIcon
+customIcon-gateway: 已监听 unix socket: /vol1/@appcenter/customIcon/customIcon.sock
+customIcon-gateway: 启动时规整 app_service: id | service_name | url  | ----+--------------+----- | (0 rows) |  | UPDATE 0
+2026-12-10 09:17:00 - started pid 3802615
+2026-12-10 11:09:55 - stop pid 3802615
+2026-12-10 11:10:06 - status 发现未运行，尝试自动拉起
+2026-12-10 11:10:06 - start: /vol1/@appcenter/customIcon/ui/customIcon-gateway  prefix=/app/customIcon  socket=/vol1/@appcenter/customIcon/customIcon.sock
+customIcon-gateway: version=2.4.1-gateway prefix=/app/customIcon uri_mode=legacy appdest=/vol1/@appcenter/customIcon cgi=/vol1/@appcenter/customIcon/ui/index.cgi workdir=/vol1/@appcenter/customIcon/ui dist=/vol1/@appcenter/customIcon/dist/index.html
+customIcon-gateway: 已监听 unix socket: /vol1/@appcenter/customIcon/customIcon.sock
+customIcon-gateway: 启动时规整 app_service: id | service_name | url  | ----+--------------+----- | (0 rows) |  | UPDATE 0
+2026-12-10 11:10:07 - started pid 3906180

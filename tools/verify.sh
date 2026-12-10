@@ -1,17 +1,12 @@
 #!/bin/bash
 #
 # 在 fnOS 上（root）逐项验证网关迁移是否生效。
-# 用法：  bash /var/apps/customIcon/target/../tools/verify.sh
-#        或者把本脚本 scp 到 NAS 任意目录后 bash verify.sh
+# 用法：  bash verify.sh          # 放在 NAS 任意目录都行，脚本自己探测安装位置
 #
 # 全部 PASS 才说明「网关 + socket + 相对路径」这条链路在机器上是通的；
 # 中继域名（FN Connect）那一跳需要在浏览器里点图标才能验证，见最后一节说明。
 
 APP=customIcon
-APPDEST="/var/apps/${APP}/target"
-SOCK="${APPDEST}/customIcon.sock"
-PIDFILE="/var/apps/${APP}/var/app.pid"
-LOGFILE="/var/apps/${APP}/var/app.log"
 PREFIX="/app/customIcon"
 
 pass=0
@@ -20,6 +15,37 @@ ok()   { echo "PASS  $*"; pass=$((pass+1)); }
 bad()  { echo "FAIL  $*"; fail=$((fail+1)); }
 info() { echo "      $*"; }
 
+# 安装根目录：fnOS 不同版本落点不一样（TRIM_APPDEST 可能是 /vol1/@appcenter/<app>，
+# 也可能是 /var/apps/<app>/target），这里按候选探测，别写死。
+APPDEST=""
+for cand in "/vol1/@appcenter/${APP}" "/var/apps/${APP}/target" "/var/apps/${APP}" "/vol1/@appcenter/${APP}/target"; do
+    if [ -f "${cand}/ui/index.cgi" ] || [ -f "${cand}/index.cgi" ]; then
+        APPDEST="$cand"
+        break
+    fi
+done
+[ -n "$APPDEST" ] || APPDEST="/var/apps/${APP}/target"
+SOCK="${APPDEST}/customIcon.sock"
+
+# app.pid / app.log 在 TRIM_PKGVAR 下，同样按候选探测
+PKGVAR=""
+for cand in "/var/apps/${APP}/var" "${APPDEST}/var" "/vol1/@appcenter/${APP}/var"; do
+    if [ -f "${cand}/app.pid" ] || [ -f "${cand}/app.log" ]; then
+        PKGVAR="$cand"
+        break
+    fi
+done
+[ -n "$PKGVAR" ] || PKGVAR="/var/apps/${APP}/var"
+PIDFILE="${PKGVAR}/app.pid"
+LOGFILE="${PKGVAR}/app.log"
+
+echo "== 0. 环境"
+info "安装根目录 APPDEST = ${APPDEST}"
+info "socket            = ${SOCK}"
+info "pid / log         = ${PKGVAR}/app.pid , ${PKGVAR}/app.log"
+[ -d "$APPDEST" ] && ok "安装目录存在" || bad "安装目录不存在: ${APPDEST}"
+
+echo
 echo "== 1. 文件与进程"
 GW_BIN=""
 for cand in "${APPDEST}/customIcon-gateway" "${APPDEST}/ui/customIcon-gateway"; do
@@ -36,6 +62,8 @@ if [ -S "$SOCK" ]; then
 else
     bad "socket 缺失 ${SOCK}"
 fi
+[ -f "${APPDEST}/ui/index.cgi" ] && ok "原 index.cgi 在位: ${APPDEST}/ui/index.cgi" || bad "找不到 ${APPDEST}/ui/index.cgi"
+[ -f "${APPDEST}/dist/index.html" ] && ok "SPA 在位: ${APPDEST}/dist/index.html" || bad "找不到 ${APPDEST}/dist/index.html"
 
 echo
 echo "== 2. socket 直连（不经过网关，证明服务本身健康）"
@@ -47,9 +75,21 @@ if command -v curl >/dev/null 2>&1; then
         bad "health: dist_present 不是 true，工作目录可能不对（应为 index.cgi 所在目录）"
         info "$(echo "$health" | tr -d '\n' | cut -c1-400)"
     fi
+    info "health: version=$(echo "$health" | sed -n 's/.*"version": "\([^"]*\)".*/\1/p') \
+uri_mode=$(echo "$health" | sed -n 's/.*"uri_mode": "\([^"]*\)".*/\1/p') \
+self_redirects=$(echo "$health" | sed -n 's/.*"self_redirects": \([0-9]*\).*/\1/p')"
+    info "health: workdir=$(echo "$health" | sed -n 's/.*"workdir": "\([^"]*\)".*/\1/p')"
+    info "health: dist_file=$(echo "$health" | sed -n 's/.*"dist_file": "\([^"]*\)".*/\1/p')"
+
+    echo "$health" | grep -q '"version": "2.4.1-gateway"' \
+        && ok "网关是 2.4.1（REQUEST_URI 口径修复版）" \
+        || bad "网关版本不是 2.4.1-gateway，可能装的是旧包"
     echo "$health" | grep -q '"uri_mode": "legacy"' \
         && ok "health: uri_mode=legacy（交 CGI 的 REQUEST_URI 带 index.cgi 前缀）" \
         || bad "health: uri_mode 不是 legacy —— 会退回这次修掉的自重定向循环"
+    echo "$health" | grep -q "\"workdir\": \"${APPDEST}/ui\"" \
+        && ok "health: workdir 是 index.cgi 所在目录（../dist 才对）" \
+        || info "health: workdir 不是 ${APPDEST}/ui，看上面 dist_file 是否指向 ${APPDEST}/dist/index.html"
     if echo "$health" | grep -q '"self_redirects": 0'; then
         ok "health: self_redirects=0（没有出现过自重定向）"
     else
@@ -89,6 +129,7 @@ else
     ok "app.log 没有自重定向拦截记录"
 fi
 
+echo
 echo "== 3. 网关路由（本机 5666，未登录应返回 invalid token）"
 code_legacy="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5666/cgi/ThirdParty/${APP}/index.cgi/")"
 code_gw="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5666${PREFIX}/")"
@@ -106,10 +147,13 @@ if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d appcenter -tAc
     if [ "$rows" = "0" ]; then
         ok "没有残留的 http(s):// 老前缀绝对地址"
     else
-        bad "还有 ${rows} 行是绝对地址，跑一键修正： bash /var/apps/${APP}/cmd/main fix"
+        bad "还有 ${rows} 行是绝对地址，跑一键修正： bash ${PKGVAR}/../cmd/main fix"
         sudo -u postgres psql -d appcenter -c \
           "select id, service_name, url, full_url from app_service where url ~ 'customIcon/index\.cgi' limit 10"
     fi
+    total="$(sudo -u postgres psql -d appcenter -tAc "select count(*) from app_service")"
+    mine="$(sudo -u postgres psql -d appcenter -tAc "select count(*) from app_service where url like '/app/customIcon%'")"
+    info "app_service 共 ${total} 行，其中 url 以 /app/customIcon 开头 ${mine} 行"
 else
     info "跳过：当前用户无法免密连 appcenter 库"
 fi
@@ -131,7 +175,7 @@ echo "== 6. 还需要在浏览器里做的两件事（脚本证不了）"
 info "a) 局域网：浏览器登录后打开 http://192.168.10.10:5666${PREFIX}/ ，列表能加载、能新增图标"
 info "b) 中继：从 FN Connect 域名点桌面图标，应能打开同一个页面；"
 info "   若仍提示「暂无权限访问该服务」，说明系统端没把这个入口登记成网关入口——"
-info "   检查 /var/apps/${APP}/target/config 是否已生效（重新进入应用设置保存一次即可刷新入口）。"
+info "   检查 ${APPDEST}/config 是否已生效（重新进入应用设置保存一次即可刷新入口）。"
 
 echo
 echo "== 汇总: ${pass} PASS / ${fail} FAIL"
