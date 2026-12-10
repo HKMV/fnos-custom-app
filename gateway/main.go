@@ -369,6 +369,12 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 图标指向的裸端口服务（http://host:3430 这类）中继到不了，由网关在服务端代理进来
+	if isProxyPath(pathInfo) {
+		g.serveProxy(w, r, pathInfo)
+		return
+	}
+
 	// index.cgi 用 "../dist" + 业务路径直接读文件，这里挡住 ../ 穿越（历史实现没挡）
 	if hasDotDot(pathInfo) {
 		http.Error(w, "gateway: 非法路径", http.StatusBadRequest)
