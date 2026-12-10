@@ -37,7 +37,7 @@ import (
 )
 
 const (
-	version = "2.4.0-gateway"
+	version = "2.4.1-gateway"
 
 	// legacyPrefix 是历史入口前缀（trim_http_cgi 托管），需要从任何响应里抹掉。
 	legacyPrefix = "/cgi/ThirdParty/customIcon/index.cgi"

@@ -4,7 +4,7 @@
 ![Static Badge](https://img.shields.io/badge/AppName-customIcon-purple)
 ![Static Badge](https://img.shields.io/badge/DisplayName-扩展图标管理-purple)
 ![Static Badge](https://img.shields.io/badge/Distributor-MR__XIAOBO-purple)
-![Static Badge](https://img.shields.io/badge/version-2.4.0-green)
+![Static Badge](https://img.shields.io/badge/version-2.4.1-green)
 
 ### **📢 应用简介：**
 ![Logo](app/ui/images/logo.png)
@@ -27,11 +27,18 @@
 ```
 桌面入口 /app/customIcon   →   系统网关(校验登录)   →   ${TRIM_APPDEST}/customIcon.sock
                                                         ↓ customIcon-gateway
-                                                        ↓ exec ${TRIM_APPDEST}/index.cgi（原业务逻辑不变）
+                                                        ↓ exec ${TRIM_APPDEST}/ui/index.cgi（原业务逻辑不变）
 图标点击 /app/customIcon/?toURL=<目标>   →   302 到目标地址（相对路径，不写死主机名）
 ```
 
-安装后的真实布局（fnpack 打出来的结构）：`${TRIM_APPDEST}/ui/index.cgi`（原二进制）、`${TRIM_APPDEST}/ui/customIcon-gateway`、`${TRIM_APPDEST}/dist/index.html`（SPA）、socket 在 `${TRIM_APPDEST}/customIcon.sock`。网关以 `dist/index.html` 所在层作为 CGI 工作目录（不是 CGI 同级目录）。
+安装后的真实布局（fnpack 打出来的结构）：`${TRIM_APPDEST}/ui/index.cgi`（原二进制）、`${TRIM_APPDEST}/ui/customIcon-gateway`、`${TRIM_APPDEST}/dist/index.html`（SPA）、socket 在 `${TRIM_APPDEST}/customIcon.sock`。
+
+v2.4.1 起网关按**老入口的世界观**跑 CGI（这是「重定向你太多次」的修复）：
+
+- `REQUEST_URI` / `SCRIPT_NAME` 还原成 `/cgi/ThirdParty/customIcon/index.cgi` + 业务路径，`PATH_INFO` 仍是剥掉网关前缀后的业务路径。`index.cgi` 的 `handleRequest` 第一步是 `strings.SplitN(r.URL.Path, "index.cgi", 2)`，切不出来就直接 302 到 `/cgi/ThirdParty/customIcon/index.cgi/`；而 `r.URL.Path` 来自 `REQUEST_URI`（`PATH_INFO` 只在 `REQUEST_URI` 为空时兜底），所以网关路径必须「报旧不报新」。
+- CGI 工作目录取 `index.cgi` 所在目录（`ui/`）：`index.cgi` 读静态资源用的是 `"../dist/index.html"` 和 `"../dist"+路径`，取 `${TRIM_APPDEST}` 会让 SPA 直接 500。
+- 若改写后的 `Location` 与当前请求地址相同（自重定向），网关自己拦下并回 502 + JSON 诊断，`app.log` 记 `自重定向已拦下`，不再把循环交给浏览器。
+- `-uri-mode` / `CUSTOMICON_URI_MODE` 可选 `legacy`（默认）/ `stripped` / `native`，用于以后换新版 `index.cgi` 时切换口径。
 
 关键改动：
 
