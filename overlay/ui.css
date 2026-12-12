@@ -340,6 +340,102 @@ body {
   opacity: 0.6;
 }
 
+.ci-footer .ci-footer-ver {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 列表空态里的自助入口（诊断 / 恢复） */.ci-empty-tip {
+  margin: 14px auto 4px;
+  max-width: 560px;
+  padding: 0 12px;
+}
+
+.ci-empty-tip-msg {
+  margin: 0 0 10px;
+  color: var(--ci-text-3);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.ci-empty-tip-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.ci-empty-tip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--ci-border-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ci-text-2);
+  font-size: 13px;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.ci-empty-tip-btn:hover,
+.ci-empty-tip-btn:focus-visible {
+  border-color: var(--ci-primary);
+  color: var(--ci-primary);
+}
+
+.ci-empty-tip-primary {
+  border-color: var(--ci-primary);
+  background: var(--ci-primary);
+  color: #fff;
+}
+
+.ci-empty-tip-primary:hover,
+.ci-empty-tip-primary:focus-visible {
+  background: var(--ci-primary);
+  color: #fff;
+}
+
+.ci-empty-tip-primary[disabled] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* 页头右侧按钮组：批量填端口 + 返回入口 */
+.ci-pagehead-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.ci-bulk-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--ci-border-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ci-text-2);
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.ci-bulk-btn:hover,
+.ci-bulk-btn:focus-visible {
+  border-color: var(--ci-primary);
+  color: var(--ci-primary);
+}
+
 .ci-footer a {
   color: var(--ci-text-2);
   text-decoration: none;
@@ -351,6 +447,19 @@ body {
 .ci-footer a:focus-visible {
   color: var(--ci-primary);
   border-bottom-color: currentColor;
+}
+
+/* 窄屏：去掉标题和圆点，只留「项目地址 + 致谢 + 访问方式」，压到两行以内 */
+@media (max-width: 560px) {
+  .ci-footer {
+    font-size: 12px;
+    gap: 2px 8px;
+    padding: 12px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+  .ci-footer .ci-footer-title,
+  .ci-footer .ci-footer-sep {
+    display: none;
+  }
 }
 
 /* ============================ 2. 表单页 ================================== */
@@ -1253,5 +1362,98 @@ body {
 
   .el-overlay {
     background-color: rgba(6, 8, 12, 0.7);
+  }
+}
+
+/* ============================ 2. 返回入口层 ============================== */
+/* 只在列表页出现，和编辑页那一行一个样：左边标题、右边按钮，跟着内容走，
+   不悬浮、不遮挡。 */
+body .ci-backbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 12px;
+}
+
+body .ci-pagehead-title {
+  margin: 0;
+  min-width: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.2px;
+  color: var(--ci-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+body #ci-back.ci-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 12px 7px 9px;
+  border-radius: var(--ci-radius-sm);
+  border: 1px solid var(--ci-border);
+  background: var(--ci-card);
+  color: var(--ci-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-decoration: none;
+  transition: border-color 0.15s, color 0.15s;
+}
+body #ci-back.ci-back svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+body #ci-back.ci-back:hover {
+  border-color: var(--ci-primary);
+  color: var(--ci-primary);
+}
+body #ci-back.ci-back:focus-visible {
+  outline: 2px solid var(--ci-primary);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  body #ci-back.ci-back {
+    padding: 9px 14px 9px 11px;
+  }
+}
+@media (max-width: 560px) {
+  body .ci-backbar {
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  body .ci-pagehead-title {
+    font-size: 17px;
+  }
+}
+@media print {
+  body .ci-backbar {
+    display: none;
+  }
+}
+
+/* ============================ 3. 自动取图标说明 ========================== */
+/* 挂在「图标上传」这一行下面，说明不用手动准备图片也能有图标 */
+body .ci-icon-hint {
+  margin-top: 9px;
+  padding: 9px 12px;
+  border-radius: var(--ci-radius-sm);
+  background: rgba(47, 111, 237, 0.09);
+  color: var(--ci-text);
+  font-size: 12px;
+  line-height: 1.65;
+  max-width: 600px;
+}
+body .ci-icon-hint b {
+  color: var(--ci-primary);
+  font-weight: 600;
+}
+@media (prefers-color-scheme: dark) {
+  body .ci-icon-hint {
+    background: rgba(76, 141, 255, 0.15);
   }
 }

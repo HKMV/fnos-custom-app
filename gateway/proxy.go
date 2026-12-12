@@ -141,6 +141,8 @@ func (g *gateway) serveProxy(w http.ResponseWriter, r *http.Request, pathInfo st
 			switch {
 			case rewriteHTMLType:
 				out = rewriteHTML(body, base)
+				// 从门户点开的程序，页面里要有一个回门户的入口
+				out = injectPortalBack(out, strings.TrimSuffix(g.cfg.Prefix, "/")+"/")
 			case rewriteCSSType:
 				out = prefixRootAbsolute(body, base)
 			case jsScript:

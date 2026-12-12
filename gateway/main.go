@@ -36,8 +36,14 @@ import (
 	"time"
 )
 
+// appVersion 是给人看的版本号（去掉 -gateway 构建标记），
+// 门户页和管理界面底栏都从这里取，保证和二进制一致。
+func appVersion() string {
+	return strings.TrimSuffix(version, "-gateway")
+}
+
 const (
-	version = "2.6.0-gateway"
+	version = "2.7.10-gateway"
 
 	// legacyPrefix 是历史入口前缀（trim_http_cgi 托管），需要从任何响应里抹掉。
 	legacyPrefix = "/cgi/ThirdParty/customIcon/index.cgi"
@@ -409,6 +415,16 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.servePortalAPI(w, r, pathInfo)
 			return
 		}
+		// 首页永远是门户层，登录了也一样；管理界面挂在 ?admin=1 上，且必须已登录。
+		// 未登录时 ?admin=1 也回门户，由门户里的「管理」按钮走密码流程。
+		if pathInfo == "/" || pathInfo == "" {
+			wantsAdmin := strings.TrimSpace(r.URL.Query().Get("admin")) == "1"
+			isPage := r.Method == http.MethodGet || r.Method == http.MethodHead
+			if !(isPage && wantsAdmin && g.portal.authed(r)) {
+				g.servePortalPage(w, r)
+				return
+			}
+		}
 		if !g.portal.authed(r) {
 			if pathInfo == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 				g.servePortalPage(w, r)
@@ -465,6 +481,13 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		log.Printf("CGI 执行失败 %s %s: %v", r.Method, pathInfo, err)
 		http.Error(w, "gateway: "+err.Error(), http.StatusBadGateway)
 		return
+	}
+
+	// 图标列表/详情里的 url 补成规范形态：前端表单靠它解析端口和访问路径，
+	// 形态不对就是「端口丢了」「访问路径串了」
+	if fixed, ok := g.maybeFixIconResponse(r, status, body); ok {
+		body = fixed
+		hdr.Del("Content-Length")
 	}
 
 	// 触发一次后置规整：新增/更新图标后把库里的绝对地址抹成网关相对路径，
@@ -568,6 +591,14 @@ func (g *gateway) callCGI(r *http.Request, pathInfo string) (int, http.Header, [
 		}
 		body = b
 	}
+
+	// 编辑界面没法脚本化填图标（el-upload 是受控组件），改在网关侧补：
+	// 保存/更新时请求体没带图标，就按表单里的端口和路径去目标站点抓一个
+	body = g.maybeFillIcon(r, pathInfo, body)
+
+	// 表单提交的 url 是「访问路径」，端口在 port 里；库里 url 的语义是
+	// http://${host}:端口路径。直接转发写进去的就是半截地址，列表和打开地址都会错。
+	body = g.maybeNormalizeServiceBody(r, pathInfo, body)
 
 	// 交给 CGI 的「世界观」：默认按老入口还原，让 index.cgi 走它本来能跑的那条分支
 	cgiURI, scriptName, cgiPathInfo := g.cgiTarget(r, pathInfo)

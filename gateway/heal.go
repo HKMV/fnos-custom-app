@@ -19,23 +19,45 @@ const healControlJSON = `{"show":0,"showRoute":0,"auth":0,"port":1,"path":1,"ful
 // 桌面/App 解析路径型条目要用的网关 socket（对外的稳定路径，不是 target 的真实路径）
 const healGatewaySocket = "/var/apps/customIcon/target/customIcon.sock"
 
+// healJSONExpr 安全地把 entry.url 当 JSON 用：
+// 真正的坑是这首——entry.url 可能是 NULL，也可能是非 JSON 文本，
+// 直接 url::jsonb 会整条 SQL 抛错（heal 全挂），而 NULL 会让派生表达式变 NULL，
+// 插进 app_service 就是 NULL，index.cgi 用 string 扫这一列立刻 500。
+func healJSONExpr(alias string) string {
+	// 必须走 ::text：entry.url 在真机上是 jsonb，coalesce(url, '') 会让 Postgres
+	// 试图把 '' 转成 jsonb 直接报错。转 text 之后两边都安全，再按需转回 jsonb。
+	t := alias + `.url::text`
+	return `case when coalesce(` + t + `, '') ~ '^[[:space:]]*\{' then ` + t + `::jsonb else '{}'::jsonb end`
+}
+
 // healPathExpr 返回「中继访问路径」表达式，也就是写进 full_url（自定义URL）的值：
-// 还是裸端口的行按 port 拼，已经迁过的行直接用它自己的 path。
+// 有 port 的按 port 拼；已经是 /p/<port>/ 的直接沿用；两样都没有就留空
+// （空表示「这条没有中继地址」，绝不能写成半截地址或 NULL）。
 func healPathExpr(prefix, alias string) string {
-	p := `'` + prefix + `/p/'`
-	return `case when ` + alias + `.url::jsonb ? 'port'` +
-		` then ` + p + ` || (` + alias + `.url::jsonb ->> 'port') || coalesce(` + alias + `.url::jsonb ->> 'path', '/')` +
-		` else coalesce(` + alias + `.url::jsonb ->> 'path', '/') end`
+	j := healJSONExpr(alias)
+	port := `(` + j + ` ->> 'port')`
+	path := `coalesce(` + j + ` ->> 'path', '/')`
+	relayPort := `substring(` + j + ` ->> 'path' from '/p/([0-9]+)')`
+	relayRest := `coalesce(substring(` + j + ` ->> 'path' from '/p/[0-9]+(.*)$'), '/')`
+	return `coalesce(case` +
+		` when ` + j + ` ? 'port' then '` + prefix + `/p/' || ` + port + ` || ` + path +
+		` when ` + j + ` ->> 'path' ~ '/p/[0-9]+' then '` + prefix + `/p/' || ` + relayPort + ` || ` + relayRest +
+		` else '' end, '')`
 }
 
 // healURLExpr 返回「访问路径」表达式，保持应用原本的语义：http://${host}:端口+路径。
 // 用户维护的就是这两个字段（端口腔、路径），不能把代理地址塞这里，否则编辑表单
 // 校验不过（路径必须以 / 或 http(s) 开头）、表格列宽也会被撑坏。
 func healURLExpr(alias string) string {
-	return `case when ` + alias + `.url::jsonb ? 'port'` +
-		` then 'http://${host}:' || (` + alias + `.url::jsonb ->> 'port') || coalesce(` + alias + `.url::jsonb ->> 'path', '/')` +
-		` else 'http://${host}:' || substring(` + alias + `.url::jsonb ->> 'path' from '/p/([0-9]+)')` +
-		` || coalesce(substring(` + alias + `.url::jsonb ->> 'path' from '/p/[0-9]+(.*)$'), '/') end`
+	j := healJSONExpr(alias)
+	port := `(` + j + ` ->> 'port')`
+	path := `coalesce(` + j + ` ->> 'path', '/')`
+	relayPort := `substring(` + j + ` ->> 'path' from '/p/([0-9]+)')`
+	relayRest := `coalesce(substring(` + j + ` ->> 'path' from '/p/[0-9]+(.*)$'), '/')`
+	return `coalesce(case` +
+		` when ` + j + ` ? 'port' then 'http://${host}:' || ` + port + ` || ` + path +
+		` when ` + j + ` ->> 'path' ~ '/p/[0-9]+' then 'http://${host}:' || ` + relayPort + ` || ` + relayRest +
+		` else '' end, '')`
 }
 
 // healTitleExpr 清掉标题里被存成 JSON 字符串的引号和反斜杠（库里存的是 \"magpie\"）。
@@ -83,15 +105,41 @@ func healEntryMapSQL(prefix, appName, socket string) string {
 // 中继按裸端口处理，直接回「暂无权限访问该服务」；路径形态才走 5666 上的 /app/customIcon。
 // app_service 那套（编辑表单维护的端口+路径）不受影响，仍由 healRepairSQL 保持端口形态。
 func healEntryPathURLSQL(prefix, appName string) string {
-	portExpr := `(url::jsonb ->> 'port')`
-	restExpr := `coalesce(url::jsonb ->> 'path', '/')`
+	j := healJSONExpr("entry")
+	portExpr := `(` + j + ` ->> 'port')`
+	restExpr := `coalesce(` + j + ` ->> 'path', '/')`
 	return `update entry set url = json_build_object('path', '` + prefix + `/p/' || ` + portExpr + ` || ` + restExpr + `), ` +
 		`update_time = now() ` +
 		`where service_name like '` + appName + `.%' ` +
 		`  and service_name <> '` + appName + `.Application' ` +
 		`  and coalesce(open_type, 'iframe') = 'iframe' ` +
-		`  and url::jsonb ? 'port' ` +
+		`  and ` + j + ` ? 'port' ` +
 		`  and ` + portExpr + ` is not null`
+}
+
+// healNullFixSQL 修掉已经落库的坏行：url 等列是 NULL 时 index.cgi 的
+// sql.Rows.Scan（string）会直接报错，整个列表接口 500，界面上就是「暂无数据 + 网络错误」。
+// 能从 full_url（中继地址里有 /p/端口）反推的就反推，推不出来就补空串 ——
+// 空串至少让列表能出来，用户可以在编辑页把端口/路径补回去。
+func healNullFixSQL(appID int, prefix, appName string) string {
+	relay := strings.TrimSuffix(prefix, "/") + "/p/"
+	fromFull := `case when coalesce(full_url, '') ~ '/p/[0-9]+'` +
+		` then 'http://${host}:' || substring(full_url from '/p/([0-9]+)')` +
+		` || coalesce(substring(full_url from '/p/[0-9]+(.*)$'), '/') else '' end`
+	relayFromURL := `case when coalesce(url, '') ~ '://[^/:]+:[0-9]+'` +
+		` then '` + relay + `' || substring(url from ':([0-9]+)')` +
+		` || coalesce(substring(url from ':[0-9]+(/.*)$'), '/') else '' end`
+	return `update app_service set ` +
+		`url = coalesce(url, ` + fromFull + `, ''), ` +
+		`default_url = coalesce(default_url, url, ` + fromFull + `, ''), ` +
+		`title = coalesce(title, service_name), ` +
+		`icon = coalesce(icon, ''), ` +
+		`"type" = coalesce("type", 'iframe'), ` +
+		`control = coalesce(control, '` + healControlJSON + `'), ` +
+		`full_url = coalesce(full_url, ` + relayFromURL + `, '') ` +
+		`where app_id = ` + fmt.Sprintf("%d", appID) + ` ` +
+		`  and (url is null or default_url is null or title is null or icon is null` +
+		`       or "type" is null or control is null or full_url is null)`
 }
 
 // healRepairSQL 把 v2.4.3 那一版改坏的行改回来：
@@ -159,9 +207,10 @@ func healProxyURLSQL(appID int, prefix, appName string) string {
 // healEntryProxyURLSQL 桌面/App 条目上的中继地址，规则同 `healProxyURLSQL`。
 // 两种 url 形态都吃：带 port 的（端口形态）和已经是 /p/<port>/ 的（路径形态）。
 func healEntryProxyURLSQL(prefix, appName string) string {
-	portExpr := `coalesce(url::jsonb ->> 'port', substring(url::jsonb ->> 'path' from '/p/([0-9]+)'))`
-	restExpr := `case when url::jsonb ? 'port' then coalesce(url::jsonb ->> 'path', '/') ` +
-		`else coalesce(substring(url::jsonb ->> 'path' from '/p/[0-9]+(.*)$'), '/') end`
+	j := healJSONExpr("entry")
+	portExpr := `coalesce(` + j + ` ->> 'port', substring(` + j + ` ->> 'path' from '/p/([0-9]+)'))`
+	restExpr := `case when ` + j + ` ? 'port' then coalesce(` + j + ` ->> 'path', '/') ` +
+		`else coalesce(substring(` + j + ` ->> 'path' from '/p/[0-9]+(.*)$'), '/') end`
 	want := `'` + prefix + `/p/' || ` + portExpr + ` || ` + restExpr
 	return `update entry set full_url = ` + want + `, update_time = now() ` +
 		`where service_name like '` + appName + `.%' ` +
@@ -169,6 +218,62 @@ func healEntryProxyURLSQL(prefix, appName string) string {
 		`  and coalesce(open_type, 'iframe') = 'iframe' ` +
 		`  and ` + portExpr + ` is not null ` +
 		`  and coalesce(full_url, '') is distinct from ` + want
+}
+
+// healEntrySyncSQL 用 app_service 的中继地址（full_url）对齐 trim_sac.entry 的
+// url / full_url：用户在管理界面改了端口或访问路径，桌面和 App 点图标打开的还是老地址，
+// 因为 healEntryPathURLSQL 是拿 entry 自己的 url 拼的，从来不跟 app_service 同步。
+// 两个库不能跨库 join，所以先取映射再逐条生成语句（行数很少）。
+func healEntrySyncSQL(rows [][2]string, appName string) (string, []string) {
+	var sb strings.Builder
+	var names []string
+	for _, r := range rows {
+		name, full := strings.TrimSpace(r[0]), strings.TrimSpace(r[1])
+		if name == "" || !strings.HasPrefix(full, "/") ||
+			!strings.HasPrefix(name, appName+".") || name == appName+".Application" {
+			continue
+		}
+		lit := "'" + strings.ReplaceAll(full, "'", "''") + "'"
+		nameLit := "'" + strings.ReplaceAll(name, "'", "''") + "'"
+		sb.WriteString(`update entry set url = jsonb_build_object('path', ` + lit + `), ` +
+			`full_url = ` + lit + `, update_time = now() ` +
+			`where service_name = ` + nameLit + ` ` +
+			`  and coalesce(full_url, '') is distinct from ` + lit + `;` + "\n")
+		names = append(names, name)
+	}
+	return sb.String(), names
+}
+
+// healLegacyToURLSQL 修 2.4.x 留下的老形态：url 被写成了
+// `/app/customIcon/?toURL=http://${host}:3430/`（中继地址混进了访问路径）。
+// 这种行前端解析不出端口，编辑页就显示成串味的地址，再保存一次可能把端口彻底写没。
+// 端口和路径在 Go 里用同一套 iconEndpoint 解析（SQL 里解 URL 编码不可靠），再逐条生成 UPDATE。
+// rows 每项是 {id, url, full_url}。
+func healLegacyToURLSQL(rows [][3]string, prefix string) (string, []string) {
+	var sb strings.Builder
+	var names []string
+	relayPrefix := relayPrefixOf(prefix)
+	for _, r := range rows {
+		id, raw, full := strings.TrimSpace(r[0]), strings.TrimSpace(r[1]), strings.TrimSpace(r[2])
+		if id == "" || raw == "" {
+			continue
+		}
+		port, path, ok := iconEndpoint(raw, full, relayPrefix)
+		if !ok || port == "" {
+			continue
+		}
+		wantURL, wantRelay := canonicalURLs(port, path, prefix)
+		if wantURL == raw && wantRelay == full {
+			continue
+		}
+		lit := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+		sb.WriteString(`update app_service set url = ` + lit(wantURL) +
+			`, default_url = ` + lit(wantURL) +
+			`, full_url = ` + lit(wantRelay) +
+			` where id = ` + id + `;` + "\n")
+		names = append(names, id+"→"+wantURL)
+	}
+	return sb.String(), names
 }
 
 // healIcons 补齐 app_service，并给条目补网关映射。返回一句话摘要。
@@ -193,6 +298,34 @@ func (g *gateway) healIcons() (string, error) {
 		parts = append(parts, "恢复访问路径失败: "+err.Error())
 	} else if s := strings.TrimSpace(out); s != "" && !strings.HasSuffix(s, "UPDATE 0") {
 		parts = append(parts, "访问路径改回原形态: "+strings.ReplaceAll(s, "\n", " "))
+	}
+
+	// 老形态（url 里混着 ?toURL= 中继地址）先归位，后面的生成/同步都基于规范值
+	if legacy, err := g.runPSQL("-d", "appcenter", "-tAc",
+		`select id || E'\t' || coalesce(url, '') || E'\t' || coalesce(full_url, '') `+
+			`from app_service where app_id = `+fmt.Sprintf("%d", appID)+
+			` and (coalesce(url, '') like '%toURL=%' `+
+			`      or (coalesce(url, '') like '/%' and coalesce(url, '') like '%/p/%'))`); err != nil {
+		parts = append(parts, "读老形态访问路径失败: "+err.Error())
+	} else {
+		var rows [][3]string
+		for _, line := range strings.Split(legacy, "\n") {
+			if line = strings.TrimRight(line, "\r"); strings.TrimSpace(line) == "" {
+				continue
+			}
+			f := strings.SplitN(line, "\t", 3)
+			if len(f) == 3 {
+				rows = append(rows, [3]string{f[0], f[1], f[2]})
+			}
+		}
+		if sql, names := healLegacyToURLSQL(rows, prefix); sql != "" {
+			if out, err := g.runPSQL("-d", "appcenter", "-c", sql); err != nil {
+				parts = append(parts, "归位老形态访问路径失败: "+err.Error())
+			} else if s := strings.TrimSpace(out); s != "" && !strings.HasSuffix(s, "UPDATE 0") {
+				parts = append(parts, "归位老形态访问路径: "+strings.ReplaceAll(s, "\n", " ")+
+					fmt.Sprintf("（%s）", strings.Join(names, " ")))
+			}
+		}
 	}
 
 	// 已存在的行
@@ -222,6 +355,14 @@ func (g *gateway) healIcons() (string, error) {
 		parts = append(parts, fmt.Sprintf("补回 app_service %d 行: %s", len(names), strings.Join(names, " ")))
 	}
 
+	// 补回来的行可能带着 NULL 列（entry 里没有端口信息时表达式就是 NULL）。
+	// index.cgi 用 string 扫 url，一遇 NULL 整条列表接口 500 —— 必须抹平。
+	if out, err := g.runPSQL("-d", "appcenter", "-c", healNullFixSQL(appID, prefix, appName)); err != nil {
+		parts = append(parts, "修复空列失败: "+err.Error())
+	} else if s := strings.TrimSpace(out); s != "" && !strings.HasSuffix(s, "UPDATE 0") {
+		parts = append(parts, "修复空列: "+strings.ReplaceAll(s, "\n", " "))
+	}
+
 	// 中继地址固定成生成值：用户不用手填自定义URL，列表里直接显示可用的 FN Connect 相对路径
 	if out, err := g.runPSQL("-d", "appcenter", "-c", healProxyURLSQL(appID, prefix, appName)); err != nil {
 		parts = append(parts, "生成自定义URL失败: "+err.Error())
@@ -248,6 +389,31 @@ func (g *gateway) healIcons() (string, error) {
 		// 已经是我们要的样子
 	} else {
 		parts = append(parts, "补网关映射: "+strings.TrimSpace(strings.ReplaceAll(out, "\n", " ")))
+	}
+
+	// 桌面/App 条目的地址跟管理界面同步：改了端口或访问路径，点图标要打开新地址
+	if mapping, err := g.runPSQL("-d", "appcenter", "-tAc",
+		`select service_name || E'\t' || coalesce(full_url, '') from app_service `+
+			`where app_id = `+fmt.Sprintf("%d", appID)+` and coalesce(full_url, '') <> ''`); err != nil {
+		parts = append(parts, "读中继地址失败: "+err.Error())
+	} else {
+		var rows [][2]string
+		for _, line := range strings.Split(mapping, "\n") {
+			if line = strings.TrimRight(line, "\r"); strings.TrimSpace(line) == "" {
+				continue
+			}
+			if i := strings.IndexByte(line, '\t'); i > 0 {
+				rows = append(rows, [2]string{line[:i], line[i+1:]})
+			}
+		}
+		if sql, names := healEntrySyncSQL(rows, appName); sql != "" {
+			if out, err := g.runPSQL("-d", "trim_sac", "-c", sql); err != nil {
+				parts = append(parts, "同步条目地址失败: "+err.Error())
+			} else if s := strings.TrimSpace(out); s != "" && !strings.HasSuffix(s, "UPDATE 0") {
+				parts = append(parts, "同步条目地址: "+strings.TrimSpace(strings.ReplaceAll(out, "\n", " "))+
+					fmt.Sprintf("（%d 条候选）", len(names)))
+			}
+		}
 	}
 
 	if len(parts) == 0 {

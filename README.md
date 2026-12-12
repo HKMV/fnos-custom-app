@@ -1,7 +1,7 @@
 # customIcon — fnOS 扩展图标管理（增强分支）
 
 ![fnOS](https://img.shields.io/badge/fnOS-%3E%3D1.1.3100-008000)
-![version](https://img.shields.io/badge/version-2.6.0-green)
+![version](https://img.shields.io/badge/version-2.7.10-green)
 ![license](https://img.shields.io/badge/license-MIT-purple)
 
 用于自定义生成第三方应用、docker 应用及外部链接的图标快捷方式，兼容 App、http 与 https 访问。
@@ -40,6 +40,19 @@ fnOS 上「扩展图标管理」第三方应用包的**增强分支**。上游 `
 - **修改**：同新增。图标不更新时硬刷新（Ctrl + F5）。
 - **删除**：列表内删除后，点右上角【重载服务】。
 
+## 保存时自动取图标
+
+编辑界面的图标只能走「选择图片」（`el-upload` 是受控组件，脚本往 `input[type=file]` 塞 File 不会进 Vue 的表单模型，
+实测请求体里 `iconBase64` 仍是空串），所以取图标放在网关侧：**保存 / 更新时如果 `iconBase64` 为空，
+就按表单里配的访问地址去目标站点抓一个**。
+
+- 内部链接：`访问端口` + `访问路径` → `http://127.0.0.1:<端口><路径>`（NAS 上的服务和网关同一台机器）
+- 外部链接：`访问路径` 里的完整 URL 原样使用
+- 抓取顺序：页面里 `<link rel="icon">` / `apple-touch-icon` → `/favicon.ico` → `/favicon.png` → `/apple-touch-icon.png`
+- 只认文件魔数（PNG / JPEG / GIF / WebP / ICO / SVG），不信 `Content-Type`；单文件上限 256 KB，整体超时 6 s
+- 自己传了图标就不覆盖；两处都没有则原样转发。抓取失败不影响保存，日志里留一行
+  `取图标失败（地址）：原因`，成功则是 `已从 <地址> 取到图标：image/png，base64 N 字节`
+
 ## 两层结构
 
 打开 `/app/customIcon` 现在先落到**第一层门户**，而不是管理界面：
@@ -56,6 +69,9 @@ fnOS 上「扩展图标管理」第三方应用包的**增强分支**。上游 `
 - 会话：HMAC 签名的 cookie，12 小时，`HttpOnly` + `SameSite=Lax`；改密码需要已登录且验证旧密码。
 - 防护：未登录时只放行**只读**的 `api/icons`（门户要渲染列表）与 `/p/` 图标代理，写接口一律 401；访问其它内部页面 302 回门户。
 - 只显示 `if_admin=f` 的图标给未登录者，管理员专属图标登录后才出现。
+- 门户顶部显示可见图标数量；图标超过 8 个时出现搜索框（前端过滤，不发请求）。
+- 首页 `/<prefix>/` **永远是门户**，登录了也一样；管理界面在 `?admin=1` 上（未登录访问它同样回门户）。
+  从管理界面左下角的「入口」按钮（窄屏收成左上角圆钮）回到门户。
 - 忘记密码：删掉 `var/portal.json`，下次点「管理」重新设置。
 - 不想要门户（恢复成直接进管理界面）：`CUSTOMICON_PORTAL=0`。
 

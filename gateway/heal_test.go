@@ -101,16 +101,24 @@ func TestURLAndProxyExprsCoverBothShapes(t *testing.T) {
 	if !strings.Contains(u, "then 'http://${host}:'") {
 		t.Fatalf("带 port 的行应还原成端口形态：%s", u)
 	}
-	if !strings.Contains(u, "substring(e.url::jsonb ->> 'path' from '/p/([0-9]+)')") {
+	// 已迁过的行（url 里只有 /p/<port>）也要能把端口抠回来
+	if !strings.Contains(u, "substring(") || !strings.Contains(u, "from '/p/([0-9]+)'") {
 		t.Fatalf("已迁过的行应能从 /p/<port> 反推端口：%s", u)
+	}
+	// entry.url 是 NULL 或非 JSON 时不能变 NULL、也不能让整条 SQL 抛错
+	if !strings.HasPrefix(u, "coalesce(") || !strings.Contains(u, `? 'port'`) {
+		t.Fatalf("url 表达式要有 coalesce 兜底：%s", u)
 	}
 
 	p := healPathExpr("/app/customIcon", "e")
 	if !strings.Contains(p, "then '/app/customIcon/p/'") {
 		t.Fatalf("带 port 的行应拼出中继路径：%s", p)
 	}
-	if !strings.Contains(p, "else coalesce(e.url::jsonb ->> 'path', '/')") {
+	if !strings.Contains(p, "- >> 'path'") && !strings.Contains(p, "->> 'path'") {
 		t.Fatalf("已迁过的行应直接用自己的 path：%s", p)
+	}
+	if !strings.HasPrefix(p, "coalesce(") {
+		t.Fatalf("path 表达式也要有 coalesce 兜底：%s", p)
 	}
 }
 
@@ -133,14 +141,19 @@ func TestHealProxyURLSQL(t *testing.T) {
 func TestHealEntryProxyURLSQL(t *testing.T) {
 	q := healEntryProxyURLSQL("/app/customIcon", "customIcon")
 	for _, want := range []string{
-		"full_url = '/app/customIcon/p/' || coalesce(url::jsonb ->> 'port', substring(url::jsonb ->> 'path' from '/p/([0-9]+)'))",
-		"url::jsonb ? 'port'",
+		"full_url = '/app/customIcon/p/'",
+		"? 'port'",
 		"is distinct from '/app/customIcon/p/'",
 		"service_name like 'customIcon.%'",
+		"is not null",
 	} {
 		if !strings.Contains(q, want) {
 			t.Fatalf("缺少 %q：%s", want, q)
 		}
+	}
+	// entry.url 是 jsonb 列：直接 url::jsonb 遇到 NULL/非 JSON 会抛错，必须走 ::text
+	if strings.Contains(q, "url::jsonb") || !strings.Contains(q, "entry.url::text::jsonb") {
+		t.Fatalf("entry.url 必须按 text 处理再转 jsonb：%s", q)
 	}
 }
 
@@ -148,8 +161,8 @@ func TestHealEntryProxyURLSQL(t *testing.T) {
 func TestHealEntryPathURLSQL(t *testing.T) {
 	q := healEntryPathURLSQL("/app/customIcon", "customIcon")
 	for _, want := range []string{
-		"url = json_build_object('path', '/app/customIcon/p/' || (url::jsonb ->> 'port') || coalesce(url::jsonb ->> 'path', '/'))",
-		"url::jsonb ? 'port'",
+		"url = json_build_object('path', '/app/customIcon/p/'",
+		"? 'port'",
 		"coalesce(open_type, 'iframe') = 'iframe'",
 		"service_name <> 'customIcon.Application'",
 		"update_time = now()",

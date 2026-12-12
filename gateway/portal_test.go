@@ -55,6 +55,16 @@ func TestPortalGateBeforeLogin(t *testing.T) {
 	if strings.Contains(body, "copyright-container") {
 		t.Fatal("未授权时不该把管理界面（SPA）吐出去")
 	}
+	// 底栏要显示本项目地址（并保留一行上游致谢）
+	if !strings.Contains(body, "https://github.com/HKMV/fnos-custom-app") {
+		t.Fatalf("门户底栏缺少本项目地址：%s", first(body, 400))
+	}
+	if !strings.Contains(body, "https://github.com/FNOSP/App.Bin.customIcon") {
+		t.Fatalf("门户底栏缺少上游致谢：%s", first(body, 400))
+	}
+	if strings.Contains(strings.ToLower(body), "xiaobo") {
+		t.Fatal("门户底栏不该再出现上游作者署名")
+	}
 
 	// 只读列表放行（门户页要读）
 	rec = do(t, g, http.MethodGet, base+"/api/icons?page=1&pageSize=500", "")
@@ -132,13 +142,28 @@ func TestPortalSetupLoginLogout(t *testing.T) {
 		t.Fatal("密码不能明文落盘")
 	}
 
-	// 带 cookie 访问 / 拿到管理界面
+	// 首页永远门户，登录了也一样
 	rec = do(t, g, http.MethodGet, base+"/", "", cookies...)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("已登录访问 / 应 200，得到 %d", rec.Code)
 	}
+	if !strings.Contains(rec.Body.String(), "应用入口") {
+		t.Fatal("首页应始终是门户层")
+	}
+
+	// 管理界面挂在 ?admin=1 上
+	rec = do(t, g, http.MethodGet, base+"/?admin=1", "", cookies...)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("已登录访问 ?admin=1 应 200，得到 %d", rec.Code)
+	}
 	if strings.Contains(rec.Body.String(), "应用入口") {
-		t.Fatal("已登录不该再看到门户页")
+		t.Fatal("?admin=1 应放行给管理界面，而不是门户")
+	}
+
+	// 未登录访问 ?admin=1 也要回门户
+	rec = do(t, g, http.MethodGet, base+"/?admin=1", "")
+	if !strings.Contains(rec.Body.String(), "应用入口") {
+		t.Fatal("未登录访问 ?admin=1 应回到门户")
 	}
 
 	// 登出后回到门户

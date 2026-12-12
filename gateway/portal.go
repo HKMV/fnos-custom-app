@@ -306,8 +306,23 @@ func (g *gateway) servePortalAPI(w http.ResponseWriter, r *http.Request, pathInf
 		writeJSON(w, http.StatusOK, map[string]any{
 			"configured": p.configured(),
 			"authed":     p.authed(r),
+			"version":    appVersion(),
 			"min_password": portalMinPwd,
 		})
+		return
+	case "diag":
+		if !p.authed(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "需要先登录管理密码"})
+			return
+		}
+		g.serveDiag(w, r)
+		return
+	case "restore":
+		if !p.authed(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "需要先登录管理密码"})
+			return
+		}
+		g.serveRestore(w, r)
 		return
 	case "login":
 		if r.Method != http.MethodPost {
@@ -390,6 +405,7 @@ func (g *gateway) servePortalPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := strings.ReplaceAll(portalPageHTML, "__PREFIX__", g.cfg.Prefix)
+	body = strings.ReplaceAll(body, "__VERSION__", appVersion())
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -428,30 +444,54 @@ const portalPageHTML = `<!doctype html>
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);
   font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
-  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-header{display:flex;align-items:center;gap:12px;padding:18px 20px 10px;max-width:1100px;margin:0 auto}
-h1{font-size:17px;font-weight:600;margin:0;flex:1;letter-spacing:.2px}
+  min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;
+  /* 顶部不吃 safe-area：刘海机型上会凭空多出 40+px 空白，浏览器地址栏已经在刘海下方了 */
+  padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+header{display:flex;align-items:center;gap:10px;padding:20px 20px 8px;max-width:1100px;width:100%;
+  margin:0 auto;flex:0 0 auto}
+.brand{flex:1;min-width:120px}
+h1{font-size:18px;font-weight:650;margin:0;letter-spacing:.2px}
+.count{display:block;font-size:12px;font-weight:400;color:var(--muted);margin-top:3px}
 button{font:inherit;cursor:pointer;border:0;border-radius:9px;padding:8px 14px;
   background:var(--accent);color:var(--accent-fg);transition:filter .15s}
 button:hover{filter:brightness(1.06)}
+button:focus-visible,a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 button.ghost{background:transparent;color:var(--muted);border:1px solid var(--line)}
 button.ghost:hover{color:var(--fg)}
-main{max-width:1100px;margin:0 auto;padding:6px 20px 40px}
-.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(132px,1fr))}
-a.tile{display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 10px;
-  background:var(--card);border:1px solid var(--line);border-radius:14px;color:inherit;
-  text-decoration:none;box-shadow:var(--shadow);transition:transform .12s,border-color .12s}
-a.tile:hover{transform:translateY(-2px);border-color:var(--accent)}
+.search{position:relative;display:flex;align-items:center;max-width:1100px;width:100%;
+  margin:0 auto;padding:6px 20px 12px;flex:0 0 auto}
+.search[hidden]{display:none}
+.search svg{position:absolute;left:33px;width:15px;height:15px;color:var(--muted);pointer-events:none}
+.search input{flex:1;max-width:320px;padding:9px 12px 9px 34px;font:inherit;border-radius:10px;
+  border:1px solid var(--line);background:var(--card);color:var(--fg);outline:none;
+  transition:border-color .15s,box-shadow .15s}
+.search input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(47,111,237,.16)}
+.search input::placeholder{color:var(--muted)}
+main{max-width:1100px;width:100%;margin:0 auto;padding:4px 20px 40px;flex:1 0 auto}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(148px,1fr))}
+a.tile{display:flex;flex-direction:column;align-items:center;gap:10px;padding:18px 12px;
+  background:var(--card);border:1px solid var(--line);border-radius:16px;color:inherit;
+  text-decoration:none;box-shadow:var(--shadow);
+  transition:transform .15s,border-color .15s,box-shadow .15s}
+a.tile:hover{transform:translateY(-2px);border-color:var(--accent);
+  box-shadow:0 6px 18px rgba(16,24,40,.10)}
 a.tile:active{transform:none}
-a.tile img{width:48px;height:48px;object-fit:contain;border-radius:10px;background:transparent}
-a.tile .ph{width:48px;height:48px;border-radius:10px;background:var(--line);
-  display:flex;align-items:center;justify-content:center;font-size:19px;color:var(--muted)}
+a.tile[hidden]{display:none}
+a.tile img{width:56px;height:56px;object-fit:contain;border-radius:12px;background:transparent;
+  transition:transform .15s}
+a.tile:hover img{transform:scale(1.06)}
+a.tile .ph{width:56px;height:56px;border-radius:12px;background:var(--line);
+  display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:600;color:var(--muted)}
 a.tile span{font-size:13px;text-align:center;line-height:1.35;word-break:break-word;
   display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.empty{padding:48px 0;text-align:center;color:var(--muted)}
-.empty p{margin:6px 0}
-footer{max-width:1100px;margin:0 auto;padding:0 20px 28px;color:var(--muted);font-size:12px}
+.empty{padding:56px 0;text-align:center;color:var(--muted)}
+.empty svg{width:40px;height:40px;opacity:.45;margin-bottom:10px}
+.empty p{margin:4px 0;font-size:14px}
+.empty p.hint{font-size:13px;opacity:.8}
+footer{max-width:1100px;width:100%;margin:0 auto;padding:0 20px 28px;color:var(--muted);font-size:12px;
+  text-align:center;flex:0 0 auto}
 footer a{color:inherit}
+   footer .ver{opacity:.75;font-variant-numeric:tabular-nums}
 dialog{border:0;border-radius:16px;padding:22px;width:min(360px,calc(100vw - 40px));
   background:var(--card);color:var(--fg);box-shadow:0 12px 40px rgba(0,0,0,.3)}
 dialog::backdrop{background:rgba(0,0,0,.45)}
@@ -459,29 +499,45 @@ dialog h2{margin:0 0 4px;font-size:16px}
 dialog p.tip{margin:0 0 14px;color:var(--muted);font-size:13px}
 dialog input{width:100%;padding:10px 12px;font:inherit;border-radius:9px;
   border:1px solid var(--line);background:var(--bg);color:var(--fg);margin-bottom:10px}
+dialog input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(47,111,237,.16)}
 dialog .row{display:flex;gap:10px;justify-content:flex-end;margin-top:6px}
 .err{color:#d93a3a;font-size:13px;min-height:18px;margin:2px 0 8px}
 @media (max-width:420px){
-  .grid{grid-template-columns:repeat(auto-fill,minmax(102px,1fr));gap:10px}
-  a.tile{padding:13px 8px}
-  a.tile img,a.tile .ph{width:42px;height:42px}
+  header{padding:13px 16px 4px}
+  .search{padding:4px 16px 10px}
+  .search svg{left:29px}
+  main{padding:2px 16px 32px}
+  footer{padding:0 16px 24px}
+  .grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}
+  a.tile{padding:14px 8px;border-radius:14px;gap:8px}
+  a.tile img,a.tile .ph{width:44px;height:44px;border-radius:10px;font-size:19px}
+  a.tile span{font-size:12px}
 }
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
 <header>
-  <h1>应用入口</h1>
+  <div class="brand">
+    <h1>应用入口</h1>
+    <span class="count" id="count"></span>
+  </div>
   <button id="btnExtra" class="ghost" hidden></button>
   <button id="btnAdmin">管理</button>
 </header>
+<div class="search" id="search" hidden>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16.5 16.5L21 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  <input id="q" type="search" placeholder="搜索图标" aria-label="搜索图标" autocomplete="off">
+</div>
 <main>
   <div id="grid" class="grid"></div>
   <div id="empty" class="empty" hidden>
-    <p>还没有添加任何图标</p>
-    <p>进入「管理」新增后，这里会列出来</p>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+    <p id="emptyMain">还没有添加任何图标</p>
+    <p class="hint" id="emptyHint">进入「管理」新增后，这里会列出来</p>
   </div>
 </main>
-<footer>基于 <a href="https://github.com/FNOSP/App.Bin.customIcon" target="_blank" rel="noreferrer">FNOSP/App.Bin.customIcon</a> 优化</footer>
+<footer><a href="https://github.com/HKMV/fnos-custom-app" target="_blank" rel="noreferrer">HKMV/fnos-custom-app</a> · 基于 <a href="https://github.com/FNOSP/App.Bin.customIcon" target="_blank" rel="noreferrer">FNOSP/App.Bin.customIcon</a> 优化 · <span class="ver">v__VERSION__</span></footer>
 
 <dialog id="dlg">
   <h2 id="dlgTitle">进入管理</h2>
@@ -506,6 +562,25 @@ var dlgTitle=document.getElementById("dlgTitle"),dlgTip=document.getElementById(
 var pw1=document.getElementById("pw1"),pw2=document.getElementById("pw2"),pwOld=document.getElementById("pwOld");
 var btnAdmin=document.getElementById("btnAdmin"),btnExtra=document.getElementById("btnExtra");
 var mode="login";
+var q=document.getElementById("q");
+var searchBox=document.getElementById("search");
+var countEl=document.getElementById("count");
+
+// 图标全部一次性拉回前端过滤：图标多时顶部才出搜索框
+function applyFilter(){
+  var v=String((q&&q.value)||"").trim().toLowerCase();
+  var tiles=document.querySelectorAll("#grid .tile");
+  var shown=0;
+  for(var i=0;i<tiles.length;i++){
+    var hit=!v||String(tiles[i].getAttribute("data-name")||"").indexOf(v)>=0;
+    tiles[i].hidden=!hit;
+    if(hit)shown++;
+  }
+  document.getElementById("empty").hidden=shown>0;
+  document.getElementById("emptyMain").textContent=v?"没有匹配的图标":"还没有添加任何图标";
+  document.getElementById("emptyHint").textContent=v?"换个关键词试试":"进入「管理」新增后，这里会列出来";
+}
+if(q)q.addEventListener("input",applyFilter);
 
 function isLan(){
   var h=location.hostname;
@@ -554,9 +629,8 @@ function openDialog(m){
 function closeDialog(){ if(dlg.open)dlg.close(); else dlg.removeAttribute("open") }
 
 function enterAdmin(){
-  // 门户就挂在 P+"/" 上：赋值相同地址浏览器不会重新请求，必须显式 reload
-  if(location.pathname===P+"/"||location.pathname===P){location.reload();return}
-  location.href=P+"/";
+  // 首页永远是门户层，管理界面挂在 ?admin=1 上
+  location.href=P+"/?admin=1";
 }
 
 function post(url,body){
@@ -606,7 +680,10 @@ function render(rows){
     if(!href)return;
     var a=document.createElement("a");
     a.className="tile";a.href=href;a.title=href;
-    a.target="_blank";a.rel="noreferrer";
+    a.setAttribute("data-name",String(r.title).toLowerCase());
+    // 和管理列表的「打开」一样：在当前页打开，不再开新标签；
+    // 中继打开时网关会往目标页面注入一个悬浮的「返回程序列表」。
+    a.rel="noreferrer";
     var img=null;
     var src=r.iconBase64||r.icon||"";
     if(src){
@@ -621,6 +698,9 @@ function render(rows){
     grid.appendChild(a);shown++;
   });
   empty.hidden=shown>0;
+  countEl.textContent=shown?shown+" 个图标":"";
+  if(searchBox)searchBox.hidden=rows.length<9;
+  applyFilter();
 }
 function placeholder(title){
   var d=document.createElement("div");d.className="ph";
@@ -649,7 +729,9 @@ loadState()
   .then(function(j){render((j&&j.data)||[])})
   .catch(function(){
     document.getElementById("empty").hidden=false;
-    document.querySelector("#empty p").textContent="读取图标列表失败";
+    countEl.textContent="";
+    document.getElementById("emptyMain").textContent="读取图标列表失败";
+    document.getElementById("emptyHint").textContent="稍后重试，或进「管理」查看服务状态";
   });
 })();</script>
 </body>
