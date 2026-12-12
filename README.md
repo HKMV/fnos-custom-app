@@ -1,11 +1,8 @@
 # customIcon — fnOS 扩展图标管理（增强分支）
 
 ![fnOS](https://img.shields.io/badge/fnOS-%3E%3D1.1.3100-008000)
-![version](https://img.shields.io/badge/version-2.5.3-green)
-![upstream](https://img.shields.io/badge/upstream-FNOSP%2FApp.Bin.customIcon-blue)
+![version](https://img.shields.io/badge/version-2.5.4-green)
 ![license](https://img.shields.io/badge/license-MIT-purple)
-
-![Logo](app/ui/images/logo.png)
 
 用于自定义生成第三方应用、docker 应用及外部链接的图标快捷方式，兼容 App、http 与 https 访问。
 
