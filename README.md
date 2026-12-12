@@ -17,7 +17,7 @@ fnOS 上「扩展图标管理」第三方应用包的**增强分支**。上游 `
 2. **界面覆盖层**（`overlay/`）：移动端适配、列表卡片化、页脚、每行「打开」入口。
 3. **数据自愈**：`appcenter.app_service` 行被升级清掉时按 `trim_sac.entry` 补回；图标图片快照进数据库，升级不再需要重传。
 
-> 包内 `manifest` 的 `maintainer` / `distributor` 仍是上游的 `XIAOBONET` / `MR_XIAOBO`，`LICENSE` 是上游的 MIT（© 2025 xiaobonet）。本分支不改这两项元数据，除非明确要换发行者。
+> 基于 [FNOSP/App.Bin.customIcon](https://github.com/FNOSP/App.Bin.customIcon) 优化。
 
 ## 安装
 
