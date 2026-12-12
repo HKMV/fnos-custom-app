@@ -37,7 +37,7 @@ import (
 )
 
 const (
-	version = "2.5.4-gateway"
+	version = "2.6.0-gateway"
 
 	// legacyPrefix 是历史入口前缀（trim_http_cgi 托管），需要从任何响应里抹掉。
 	legacyPrefix = "/cgi/ThirdParty/customIcon/index.cgi"
@@ -80,10 +80,13 @@ type config struct {
 	URIMode   string // 交给 CGI 的 REQUEST_URI 口径：legacy(默认) / stripped / native
 	Normalize bool   // 是否规整 app_service 里的图标地址
 	Heal      bool   // 是否按 trim_sac.entry 自愈 app_service / 网关映射
+	DataDir   string // 网关自己的数据目录（门户密码等），升级覆盖 app 目录不会丢
 }
 
 type gateway struct {
 	cfg config
+
+	portal *portal // 门户层：未授权给图标入口，授权后才放行管理界面
 
 	reqCount     atomic.Int64
 	cgiErrors    atomic.Int64
@@ -128,6 +131,10 @@ func main() {
 	cfg.Normalize = g.cfg.Normalize // print-config 与运行逻辑保持一致
 	g.cfg.Heal = envBool("CUSTOMICON_HEAL", true)
 	cfg.Heal = g.cfg.Heal
+	// 门户密码要活过升级：优先 TRIM_PKGVAR，其次 <appdest 的父目录>/var
+	cfg.DataDir = firstNonEmpty(os.Getenv("CUSTOMICON_DATADIR"), os.Getenv("TRIM_PKGVAR"),
+		filepath.Join(filepath.Dir(cfg.AppDest), "var"), cfg.AppDest)
+	g.cfg.DataDir = cfg.DataDir
 
 	if *showConfig {
 		out, _ := json.MarshalIndent(cfg, "", "  ")
@@ -147,6 +154,17 @@ func main() {
 
 	log.Printf("version=%s prefix=%s uri_mode=%s appdest=%s cgi=%s workdir=%s dist=%s",
 		version, cfg.Prefix, cfg.URIMode, cfg.AppDest, cfg.CGIPath, cfg.WorkDir, cfg.DistFile)
+
+	g.portal = newPortal(cfg.DataDir, cfg.Prefix)
+	if g.portal.configured() {
+		log.Printf("门户：已启用，管理入口需要密码（%s）", g.portal.path())
+	} else {
+		log.Printf("门户：已启用，首次点「管理」时设置密码（%s）", g.portal.path())
+	}
+	if envBool("CUSTOMICON_PORTAL", true) == false {
+		g.portal = nil
+		log.Printf("门户：CUSTOMICON_PORTAL=0，退化为直接进管理界面")
+	}
 
 	// fpk 在 Windows 上构建时文件会落成 666（没有执行位），这里确保 index.cgi 可执行
 	if err := os.Chmod(cfg.CGIPath, 0o755); err != nil {
@@ -383,6 +401,31 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if pathInfo == "/__gateway/health" {
 		g.serveHealth(w)
 		return
+	}
+
+	// 第一层：门户。未授权只放行「看图标」相关的只读请求，管理界面要密码。
+	if g.portal != nil {
+		if strings.HasPrefix(pathInfo, "/__portal") {
+			g.servePortalAPI(w, r, pathInfo)
+			return
+		}
+		if !g.portal.authed(r) {
+			if pathInfo == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+				g.servePortalPage(w, r)
+				return
+			}
+			if !portalAllows(pathInfo, r.Method) {
+				// 页面级请求导回门户，接口级请求明说没授权（别让 SPA 拿到半截 HTML）
+				if r.Method == http.MethodGet || r.Method == http.MethodHead {
+					http.Redirect(w, r, g.cfg.Prefix+"/", http.StatusFound)
+					return
+				}
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"ok": false, "error": "需要管理密码", "portal": g.cfg.Prefix + "/",
+				})
+				return
+			}
+		}
 	}
 
 	// 图标指向的裸端口服务（http://host:3430 这类）中继到不了，由网关在服务端代理进来

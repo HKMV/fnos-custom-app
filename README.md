@@ -1,191 +1,166 @@
-# customIcon — fnOS 扩展图标管理（增强分支）
+﻿# customIcon 鈥?fnOS 鎵╁睍鍥炬爣绠＄悊锛堝寮哄垎鏀級
 
 ![fnOS](https://img.shields.io/badge/fnOS-%3E%3D1.1.3100-008000)
-![version](https://img.shields.io/badge/version-2.5.4-green)
+![version](https://img.shields.io/badge/version-2.6.0-green)
 ![license](https://img.shields.io/badge/license-MIT-purple)
 
-用于自定义生成第三方应用、docker 应用及外部链接的图标快捷方式，兼容 App、http 与 https 访问。
+鐢ㄤ簬鑷畾涔夌敓鎴愮涓夋柟搴旂敤銆乨ocker 搴旂敤鍙婂閮ㄩ摼鎺ョ殑鍥炬爣蹇嵎鏂瑰紡锛屽吋瀹?App銆乭ttp 涓?https 璁块棶銆?
+## 杩欐槸浠€涔?
+fnOS 涓娿€屾墿灞曞浘鏍囩鐞嗐€嶇涓夋柟搴旂敤鍖呯殑**澧炲己鍒嗘敮**銆備笂娓?`FNOSP/App.Bin.customIcon` 鏄竴涓彧鏈夌紪璇戜骇鐗┿€佹病鏈夊墠绔笌 CGI 婧愮爜鐨勫簲鐢ㄥ寘锛涙湰浠撳簱鍦ㄦ妸瀹冪湡姝ｈ窇閫氱殑杩囩▼涓ˉ涓婁簡涓夊潡涓婃父娌℃湁鐨勪笢瑗匡細
 
-## 这是什么
+1. **缁熶竴缃戝叧**锛坄gateway/`锛孏o 婧愮爜锛夛細`/app/customIcon` 鍏ュ彛 + `/p/<绔彛>/` 瀛愯矾寰勫弽鍚戜唬鐞嗭紝璁╁浘鏍囧湪 FN Connect 涓户涓嬩篃鑳芥墦寮€銆?2. **鐣岄潰瑕嗙洊灞?*锛坄overlay/`锛夛細绉诲姩绔€傞厤銆佸垪琛ㄥ崱鐗囧寲銆侀〉鑴氥€佹瘡琛屻€屾墦寮€銆嶅叆鍙ｃ€?3. **鏁版嵁鑷剤**锛歚appcenter.app_service` 琛岃鍗囩骇娓呮帀鏃舵寜 `trim_sac.entry` 琛ュ洖锛涘浘鏍囧浘鐗囧揩鐓ц繘鏁版嵁搴擄紝鍗囩骇涓嶅啀闇€瑕侀噸浼犮€?
+> 鍩轰簬 [FNOSP/App.Bin.customIcon](https://github.com/FNOSP/App.Bin.customIcon) 浼樺寲銆?
+## 瀹夎
 
-fnOS 上「扩展图标管理」第三方应用包的**增强分支**。上游 `FNOSP/App.Bin.customIcon` 是一个只有编译产物、没有前端与 CGI 源码的应用包；本仓库在把它真正跑通的过程中补上了三块上游没有的东西：
+- 鐩爣绯荤粺锛歠nOS 鈮?**1.1.3100**锛堢粺涓€缃戝叧 `gatewayPrefix` 浠庢鐗堟湰寮€濮嬪彲鐢級
+- 鏋舵瀯锛歚x86_64`锛屽寘绫诲瀷 `thirdparty`
 
-1. **统一网关**（`gateway/`，Go 源码）：`/app/customIcon` 入口 + `/p/<端口>/` 子路径反向代理，让图标在 FN Connect 中继下也能打开。
-2. **界面覆盖层**（`overlay/`）：移动端适配、列表卡片化、页脚、每行「打开」入口。
-3. **数据自愈**：`appcenter.app_service` 行被升级清掉时按 `trim_sac.entry` 补回；图标图片快照进数据库，升级不再需要重传。
-
-> 基于 [FNOSP/App.Bin.customIcon](https://github.com/FNOSP/App.Bin.customIcon) 优化。
-
-## 安装
-
-- 目标系统：fnOS ≥ **1.1.3100**（统一网关 `gatewayPrefix` 从此版本开始可用）
-- 架构：`x86_64`，包类型 `thirdparty`
-
-安装后布局（`TRIM_APPDEST = /var/apps/customIcon`）：
+瀹夎鍚庡竷灞€锛坄TRIM_APPDEST = /var/apps/customIcon`锛夛細
 
 ```
 /var/apps/customIcon/
-├── customIcon.sock          # 网关监听的 Unix Socket，系统网关转发到此
-├── customIcon-gateway       # 网关二进制
-├── ui/index.cgi             # 上游业务逻辑（编译产物，无源码）
-├── ui/images/*.png          # 图标图片，被网关快照进库
-└── dist/index.html          # SPA（上游构建产物 + overlay 注入）
-```
+鈹溾攢鈹€ customIcon.sock          # 缃戝叧鐩戝惉鐨?Unix Socket锛岀郴缁熺綉鍏宠浆鍙戝埌姝?鈹溾攢鈹€ customIcon-gateway       # 缃戝叧浜岃繘鍒?鈹溾攢鈹€ ui/index.cgi             # 涓婃父涓氬姟閫昏緫锛堢紪璇戜骇鐗╋紝鏃犳簮鐮侊級
+鈹溾攢鈹€ ui/images/*.png          # 鍥炬爣鍥剧墖锛岃缃戝叧蹇収杩涘簱
+鈹斺攢鈹€ dist/index.html          # SPA锛堜笂娓告瀯寤轰骇鐗?+ overlay 娉ㄥ叆锛?```
 
-入口：`/app/customIcon`（系统先校验登录态，再转发给 socket，因此内网、系统域名、FN Connect 是同一个地址）。老 CGI 通道 `/cgi/ThirdParty/customIcon/index.cgi/` 仅作兼容保留。
+鍏ュ彛锛歚/app/customIcon`锛堢郴缁熷厛鏍￠獙鐧诲綍鎬侊紝鍐嶈浆鍙戠粰 socket锛屽洜姝ゅ唴缃戙€佺郴缁熷煙鍚嶃€丗N Connect 鏄悓涓€涓湴鍧€锛夈€傝€?CGI 閫氶亾 `/cgi/ThirdParty/customIcon/index.cgi/` 浠呬綔鍏煎淇濈暀銆?
+## 浣跨敤
 
-## 使用
+- **鏂板**锛氬簲鐢ㄥ彸涓婅銆愭坊鍔犲浘鏍囥€戔啋 濉〃淇濆瓨銆傚涓浘鏍囧缓璁厛鍦ㄥ簲鐢ㄥ唴闄嗙画鍔犲畬锛屽啀鍓嶅線銆愬簲鐢ㄤ腑蹇冦€?銆愬凡瀹夎銆?銆愭墿灞曞浘鏍囩鐞嗐€?銆愬簲鐢ㄨ缃€戜簩娆′繚瀛樺埛鏂板浘鏍囥€?- **淇敼**锛氬悓鏂板銆傚浘鏍囦笉鏇存柊鏃剁‖鍒锋柊锛圕trl + F5锛夈€?- **鍒犻櫎**锛氬垪琛ㄥ唴鍒犻櫎鍚庯紝鐐瑰彸涓婅銆愰噸杞芥湇鍔°€戙€?
+## 涓ゅ眰缁撴瀯
 
-- **新增**：应用右上角【添加图标】→ 填表保存。多个图标建议先在应用内陆续加完，再前往【应用中心】>【已安装】>【扩展图标管理】>【应用设置】二次保存刷新图标。
-- **修改**：同新增。图标不更新时硬刷新（Ctrl + F5）。
-- **删除**：列表内删除后，点右上角【重载服务】。
+鎵撳紑 `/app/customIcon` 鐜板湪鍏堣惤鍒?*绗竴灞傞棬鎴?*锛岃€屼笉鏄鐞嗙晫闈細
 
-## 中继访问与 `/p/` 前缀代理
-
-第三方应用普遍假设自己部署在站点根，而 FN Connect 只放行 `/app/customIcon` 这一个前缀。所以图标在手机上打不开，根因不是权限，而是**地址形态**：
-
-| 形态 | 数据 | 结果 |
+| 灞?| 鍐呭 | 鎬庝箞杩?|
 | --- | --- | --- |
-| 裸端口 | `{"protocol":"http","port":"3430","path":"/"}` | 中继只转发 5666 上的 `/app/customIcon`，裸端口被拒 → 「暂无权限访问该服务」 |
-| 路径形态 | `{"path":"/app/customIcon/p/3430/"}` | 走中继子路径，正常 |
+| 绗竴灞?闂ㄦ埛 | 鍥炬爣缃戞牸锛岀偣涓€涓嬬洿杈剧洰鏍囧簲鐢紙鍐呯綉鐩磋繛 / 涓户鍓嶇紑鑷姩鍒ゅ畾锛岃鍒欎笌绠＄悊椤典竴鑷达級 | 榛樿灏辨槸 |
+| 绗簩灞?绠＄悊 | 鍘熸潵鐨?SPA锛氭柊澧?缂栬緫/鍒犻櫎鍥炬爣銆侀噸杞芥湇鍔?| 鍙充笂瑙掋€岀鐞嗐€嶏紝**瑕佸瘑鐮?* |
 
-两种表各存一份，别混：
+瀵嗙爜涓嶉缃€佷笉鍐欏湪閰嶇疆閲岋細**绗竴娆＄偣銆岀鐞嗐€嶆椂鑷繁璁?*锛堣嚦灏?6 浣嶏紝涓ゆ杈撳叆锛夛紝涔嬪悗姣忔閮借杈撱€?鍝堝笇涓庣鍚嶅瘑閽ュ瓨鍦?`<appdest 鐨勭埗鐩綍>/var/portal.json`锛堜紭鍏?`TRIM_PKGVAR`锛夛紝鍗囩骇瑕嗙洊 app 鐩綍涓嶄細涓紝
+鏂囦欢鏉冮檺 `0600`锛屽瘑鐮佷笉钀芥槑鏂囥€?
+- 浼氳瘽锛欻MAC 绛惧悕鐨?cookie锛?2 灏忔椂锛宍HttpOnly` + `SameSite=Lax`锛涙敼瀵嗙爜闇€瑕佸凡鐧诲綍涓旈獙璇佹棫瀵嗙爜銆?- 闃叉姢锛氭湭鐧诲綍鏃跺彧鏀捐**鍙**鐨?`api/icons`锛堥棬鎴疯娓叉煋鍒楄〃锛変笌 `/p/` 鍥炬爣浠ｇ悊锛屽啓鎺ュ彛涓€寰?401锛涜闂叾瀹冨唴閮ㄩ〉闈?302 鍥為棬鎴枫€?- 鍙樉绀?`if_admin=f` 鐨勫浘鏍囩粰鏈櫥褰曡€咃紝绠＄悊鍛樹笓灞炲浘鏍囩櫥褰曞悗鎵嶅嚭鐜般€?- 蹇樿瀵嗙爜锛氬垹鎺?`var/portal.json`锛屼笅娆＄偣銆岀鐞嗐€嶉噸鏂拌缃€?- 涓嶆兂瑕侀棬鎴凤紙鎭㈠鎴愮洿鎺ヨ繘绠＄悊鐣岄潰锛夛細`CUSTOMICON_PORTAL=0`銆?
+楠岃瘉锛歚tools/verify-portal.mjs` 鐢ㄧ湡娴忚鍣ㄨ窇 17 鏉℃柇瑷€锛堥粯璁ら棬鎴?/ 鍥炬爣鍦板潃涓ょ褰㈡€?/ 鍐欐帴鍙ｈ鎷?/ 棣栨璁惧瘑鐮?/
+閫€鍑哄洖闂ㄦ埛 / 閿欏瘑鐮佹彁绀?/ 瀵瑰瘑鐮佹斁琛?/ 鎹㈣澶囦粛闇€瀵嗙爜 / 鏃?JS 鎶ラ敊锛夈€?
+## 涓户璁块棶涓?`/p/` 鍓嶇紑浠ｇ悊
 
-| 表 | 用途 | `url` 形态 |
+绗笁鏂瑰簲鐢ㄦ櫘閬嶅亣璁捐嚜宸遍儴缃插湪绔欑偣鏍癸紝鑰?FN Connect 鍙斁琛?`/app/customIcon` 杩欎竴涓墠缂€銆傛墍浠ュ浘鏍囧湪鎵嬫満涓婃墦涓嶅紑锛屾牴鍥犱笉鏄潈闄愶紝鑰屾槸**鍦板潃褰㈡€?*锛?
+| 褰㈡€?| 鏁版嵁 | 缁撴灉 |
 | --- | --- | --- |
-| `appcenter.app_service` | Web 编辑表单维护的端口 + 路径 | `http://${host}:<port><path>`，另存生成的 `full_url` |
-| `trim_sac.entry` | 桌面与手机 App 读这一列 | `{"path":"/app/customIcon/p/<port><path>"}`，另带 `gateway_prefix` / `gateway_socket` |
+| 瑁哥鍙?| `{"protocol":"http","port":"3430","path":"/"}` | 涓户鍙浆鍙?5666 涓婄殑 `/app/customIcon`锛岃８绔彛琚嫆 鈫?銆屾殏鏃犳潈闄愯闂鏈嶅姟銆?|
+| 璺緞褰㈡€?| `{"path":"/app/customIcon/p/3430/"}` | 璧颁腑缁у瓙璺緞锛屾甯?|
 
-### 子路径代理做了什么（v2.5.3）
+涓ょ琛ㄥ悇瀛樹竴浠斤紝鍒贩锛?
+| 琛?| 鐢ㄩ€?| `url` 褰㈡€?|
+| --- | --- | --- |
+| `appcenter.app_service` | Web 缂栬緫琛ㄥ崟缁存姢鐨勭鍙?+ 璺緞 | `http://${host}:<port><path>`锛屽彟瀛樼敓鎴愮殑 `full_url` |
+| `trim_sac.entry` | 妗岄潰涓庢墜鏈?App 璇昏繖涓€鍒?| `{"path":"/app/customIcon/p/<port><path>"}`锛屽彟甯?`gateway_prefix` / `gateway_socket` |
 
-`/app/customIcon/p/<端口>/<rest>` → `http://127.0.0.1:<端口><rest>`，只连回环，端口来自路径，手机全程只与中继通信。这一版把「只改 HTML 文本」扩到运行时：
+### 瀛愯矾寰勪唬鐞嗗仛浜嗕粈涔堬紙v2.5.3锛?
+`/app/customIcon/p/<绔彛>/<rest>` 鈫?`http://127.0.0.1:<绔彛><rest>`锛屽彧杩炲洖鐜紝绔彛鏉ヨ嚜璺緞锛屾墜鏈哄叏绋嬪彧涓庝腑缁ч€氫俊銆傝繖涓€鐗堟妸銆屽彧鏀?HTML 鏂囨湰銆嶆墿鍒拌繍琛屾椂锛?
+- **杞彂鍓嶅垹鎺?`Accept-Encoding`**銆傚惁鍒欎笂娓稿洖 gzip锛屽瓧鑺傜骇閲嶅啓璺戝湪鍘嬬缉娴佷笂锛屽唴瀹规崯鍧忓嵈浠嶆爣鐫€ `Content-Encoding: gzip`锛屾祻瑙堝櫒瑙ｅ帇鐩存帴鎶?`Z_DATA_ERROR`锛堝疄娴嬮〉闈?`terminated`锛夈€?- **HTML / CSS / JS 涓夌被鍝嶅簲閮介噸鍐?*锛氭敞鍏?`<base>` 鍜屼竴浠借繍琛屾湡 shim锛沗href` / `src` / `url(/` / `fetch("/` 绛夋牴缁濆璺緞琛ュ墠缂€銆?- **shim 瑕嗙洊闈欐€佹敼涓嶅埌鐨勯儴鍒?*锛歚fetch` / `XHR` / `WebSocket` / `EventSource` / `Worker` / `SharedWorker` 鏋勯€犲櫒銆佸悓婧愮粷瀵瑰湴鍧€锛堝簲鐢ㄨ嚜宸辨嫾鐨?`location.origin + "/x"`銆乣wss://<host>/ws`锛夈€丏OM 涓婅繍琛屾椂璧嬪€肩殑 `src` / `srcset` / `poster` / `data-src`锛坄MutationObserver` + 鍒濇鍏ㄩ噺鎵弿锛夈€?- **姣忎釜 JS 鍝嶅簲閮藉墠缃悓涓€浠?shim**锛歐orker / Service Worker 鑴氭湰閲岀殑 `fetch` 缁曞紑椤甸潰 shim锛屽彧鑳藉湪鑴氭湰鏈綋閲岃ˉ锛泈orker 閲屾病鏈?`window`锛宻him 缁戝畾 `self`銆?- **Service Worker 娉ㄥ唽鐩存帴鎷掔粷**锛氬畠鎸夌珯鐐规牴娉ㄥ唽銆佹帴绠″悗浼氭妸璧勬簮缂撳瓨閿欙紝璁╁畠澶辫触姣旂暀涓€浠借剰缂撳瓨濂芥帓鏌ャ€?- 鍝嶅簲澶翠晶锛氭敼鍐?`Location`锛堝悓 host 鍚岀鍙ｆ墠鏀癸級銆乣Set-Cookie` 鐨?`Path`锛堝幓鎺?`Domain` / `Secure`锛屽眬鍩熺綉鏄?http锛夈€佸墺 CSP锛屽苟鎶?`ETag` / `Last-Modified` 鍒犳帀锛堝唴瀹瑰彉浜嗭紝鏃ф牎楠屽櫒浼氳娴忚鍣ㄦ嬁鏀瑰啓鍓嶇殑缂撳瓨锛夈€?
+### 瑕嗙洊杈圭晫锛堣鏄庢竻妤氾紝涓嶅じ澶э級
 
-- **转发前删掉 `Accept-Encoding`**。否则上游回 gzip，字节级重写跑在压缩流上，内容损坏却仍标着 `Content-Encoding: gzip`，浏览器解压直接报 `Z_DATA_ERROR`（实测页面 `terminated`）。
-- **HTML / CSS / JS 三类响应都重写**：注入 `<base>` 和一份运行期 shim；`href` / `src` / `url(/` / `fetch("/` 等根绝对路径补前缀。
-- **shim 覆盖静态改不到的部分**：`fetch` / `XHR` / `WebSocket` / `EventSource` / `Worker` / `SharedWorker` 构造器、同源绝对地址（应用自己拼的 `location.origin + "/x"`、`wss://<host>/ws`）、DOM 上运行时赋值的 `src` / `srcset` / `poster` / `data-src`（`MutationObserver` + 初次全量扫描）。
-- **每个 JS 响应都前置同一份 shim**：Worker / Service Worker 脚本里的 `fetch` 绕开页面 shim，只能在脚本本体里补；worker 里没有 `window`，shim 绑定 `self`。
-- **Service Worker 注册直接拒绝**：它按站点根注册、接管后会把资源缓存错，让它失败比留一份脏缓存好排查。
-- 响应头侧：改写 `Location`（同 host 同端口才改）、`Set-Cookie` 的 `Path`（去掉 `Domain` / `Secure`，局域网是 http）、剥 CSP，并把 `ETag` / `Last-Modified` 删掉（内容变了，旧校验器会让浏览器拿改写前的缓存）。
-
-### 覆盖边界（说明清楚，不夸大）
-
-| 场景 | 结果 |
+| 鍦烘櫙 | 缁撴灉 |
 | --- | --- |
-| `fetch` / XHR / WebSocket / EventSource / Worker（含 worker 内发起） | ✅ 带前缀 |
-| 同源绝对地址（`location.origin + "/x"`、`wss://<host>/ws`） | ✅ 带前缀 |
-| DOM 运行时赋值的 `src` / `srcset` / 懒加载 `data-src` | ✅ 带前缀 |
-| `import('/x.js')` 这种语法级动态导入 | ❌ 前缀代理拦不到，只能靠 `<base>` |
-| 跨源地址 | ➖ 按设计不动，改了才真坏 |
-| Service Worker 离线 / PWA 安装 | ➖ 中继下已禁用，功能退化 |
-| 目标应用读 `location.origin` 在服务端渲染进 HTML | ✅ 同源绝对地址规则可覆盖，但仍是字符串匹配，不是协议级保证 |
+| `fetch` / XHR / WebSocket / EventSource / Worker锛堝惈 worker 鍐呭彂璧凤級 | 鉁?甯﹀墠缂€ |
+| 鍚屾簮缁濆鍦板潃锛坄location.origin + "/x"`銆乣wss://<host>/ws`锛?| 鉁?甯﹀墠缂€ |
+| DOM 杩愯鏃惰祴鍊肩殑 `src` / `srcset` / 鎳掑姞杞?`data-src` | 鉁?甯﹀墠缂€ |
+| `import('/x.js')` 杩欑璇硶绾у姩鎬佸鍏?| 鉂?鍓嶇紑浠ｇ悊鎷︿笉鍒帮紝鍙兘闈?`<base>` |
+| 璺ㄦ簮鍦板潃 | 鉃?鎸夎璁′笉鍔紝鏀逛簡鎵嶇湡鍧?|
+| Service Worker 绂荤嚎 / PWA 瀹夎 | 鉃?涓户涓嬪凡绂佺敤锛屽姛鑳介€€鍖?|
+| 鐩爣搴旂敤璇?`location.origin` 鍦ㄦ湇鍔＄娓叉煋杩?HTML | 鉁?鍚屾簮缁濆鍦板潃瑙勫垯鍙鐩栵紝浣嗕粛鏄瓧绗︿覆鍖归厤锛屼笉鏄崗璁骇淇濊瘉 |
 
-一句话：**前缀代理能救「大多数应用」，救不了「必须在根路径部署」的应用**。这类应用正解是它自己支持 base path（Jellyfin / qBittorrent 那类都有配置项）。
+涓€鍙ヨ瘽锛?*鍓嶇紑浠ｇ悊鑳芥晳銆屽ぇ澶氭暟搴旂敤銆嶏紝鏁戜笉浜嗐€屽繀椤诲湪鏍硅矾寰勯儴缃层€嶇殑搴旂敤**銆傝繖绫诲簲鐢ㄦ瑙ｆ槸瀹冭嚜宸辨敮鎸?base path锛圝ellyfin / qBittorrent 閭ｇ被閮芥湁閰嶇疆椤癸級銆?
+## 鐣岄潰瑕嗙洊灞?`overlay/`
 
-## 界面覆盖层 `overlay/`
-
-`app/dist/index.html` 是上游构建产物、没有前端源码，所以界面改动以覆盖层形式随包分发 —— `index.cgi` 从磁盘读 `dist/index.html`，改完不需要重编译 Go 产物。
-
-| 文件 | 内容 |
+`app/dist/index.html` 鏄笂娓告瀯寤轰骇鐗┿€佹病鏈夊墠绔簮鐮侊紝鎵€浠ョ晫闈㈡敼鍔ㄤ互瑕嗙洊灞傚舰寮忛殢鍖呭垎鍙?鈥斺€?`index.cgi` 浠庣鐩樿 `dist/index.html`锛屾敼瀹屼笉闇€瑕侀噸缂栬瘧 Go 浜х墿銆?
+| 鏂囦欢 | 鍐呭 |
 | --- | --- |
-| `overlay/ui.css` | 设计 token、列表/表单外观、≤900px 表格转卡片、≤380px 属性行单列、深色模式 |
-| `overlay/ui.js` | 从表头写 `data-label`（卡片里的字段名）、标记空单元格、注入页脚、每行补「打开」入口 |
-| `tools/inject-ui.py` | 把上面两个文件注入 `app/dist/index.html`，幂等（整块替换），默认 dry-run |
+| `overlay/ui.css` | 璁捐 token銆佸垪琛?琛ㄥ崟澶栬銆佲墹900px 琛ㄦ牸杞崱鐗囥€佲墹380px 灞炴€ц鍗曞垪銆佹繁鑹叉ā寮?|
+| `overlay/ui.js` | 浠庤〃澶村啓 `data-label`锛堝崱鐗囬噷鐨勫瓧娈靛悕锛夈€佹爣璁扮┖鍗曞厓鏍笺€佹敞鍏ラ〉鑴氥€佹瘡琛岃ˉ銆屾墦寮€銆嶅叆鍙?|
+| `tools/inject-ui.py` | 鎶婁笂闈袱涓枃浠舵敞鍏?`app/dist/index.html`锛屽箓绛夛紙鏁村潡鏇挎崲锛夛紝榛樿 dry-run |
 
-约束：只加样式和结构标注，不删改 DOM 与业务逻辑。`overlay/` 只是源文件，**不进安装包**。
-
-### 「打开」入口
-
-列表每行（窄屏每张卡片）前多一个「打开」，是原生 `<a href>`：当前页导航，Ctrl/中键点击由浏览器另开标签，移动端长按走系统链接菜单，`title` 显示完整目标地址。地址按当前访问方式自动切换，页脚显示 `内网直连` / `外网中继`：
-
-| 当前访问方式 | 判定 | 打开地址 |
+绾︽潫锛氬彧鍔犳牱寮忓拰缁撴瀯鏍囨敞锛屼笉鍒犳敼 DOM 涓庝笟鍔￠€昏緫銆俙overlay/` 鍙槸婧愭枃浠讹紝**涓嶈繘瀹夎鍖?*銆?
+### 銆屾墦寮€銆嶅叆鍙?
+鍒楄〃姣忚锛堢獎灞忔瘡寮犲崱鐗囷級鍓嶅涓€涓€屾墦寮€銆嶏紝鏄師鐢?`<a href>`锛氬綋鍓嶉〉瀵艰埅锛孋trl/涓敭鐐瑰嚮鐢辨祻瑙堝櫒鍙﹀紑鏍囩锛岀Щ鍔ㄧ闀挎寜璧扮郴缁熼摼鎺ヨ彍鍗曪紝`title` 鏄剧ず瀹屾暣鐩爣鍦板潃銆傚湴鍧€鎸夊綋鍓嶈闂柟寮忚嚜鍔ㄥ垏鎹紝椤佃剼鏄剧ず `鍐呯綉鐩磋繛` / `澶栫綉涓户`锛?
+| 褰撳墠璁块棶鏂瑰紡 | 鍒ゅ畾 | 鎵撳紑鍦板潃 |
 | --- | --- | --- |
-| 内网直连 | `location.hostname` 为 `10.` / `172.16-31.` / `192.168.` / `127.` / `*.local` | `<当前协议>//<当前主机>:<端口><路径>` |
-| 外网中继 | 其余（`*.fnos.net` 等） | `<当前站点>/app/customIcon/p/<端口><路径>` |
-| 外部链接 | `url` 是完整 URL、解析不出端口 | 原样打开 |
+| 鍐呯綉鐩磋繛 | `location.hostname` 涓?`10.` / `172.16-31.` / `192.168.` / `127.` / `*.local` | `<褰撳墠鍗忚>//<褰撳墠涓绘満>:<绔彛><璺緞>` |
+| 澶栫綉涓户 | 鍏朵綑锛坄*.fnos.net` 绛夛級 | `<褰撳墠绔欑偣>/app/customIcon/p/<绔彛><璺緞>` |
+| 澶栭儴閾炬帴 | `url` 鏄畬鏁?URL銆佽В鏋愪笉鍑虹鍙?| 鍘熸牱鎵撳紑 |
 
-判定只看地址栏，不额外发请求。表格里只渲染解析后的端口与路径，外部链接的原始 URL 拿不到，所以 `ui.js` 额外读一次列表接口（同源、5 秒缓存）按图标名建索引；接口失败才退回读表格文本，且只认数字端口。拼不出地址时按钮置灰。
-
-| 从哪里访问管理页 | 点「打开」跳到 |
+鍒ゅ畾鍙湅鍦板潃鏍忥紝涓嶉澶栧彂璇锋眰銆傝〃鏍奸噷鍙覆鏌撹В鏋愬悗鐨勭鍙ｄ笌璺緞锛屽閮ㄩ摼鎺ョ殑鍘熷 URL 鎷夸笉鍒帮紝鎵€浠?`ui.js` 棰濆璇讳竴娆″垪琛ㄦ帴鍙ｏ紙鍚屾簮銆? 绉掔紦瀛橈級鎸夊浘鏍囧悕寤虹储寮曪紱鎺ュ彛澶辫触鎵嶉€€鍥炶琛ㄦ牸鏂囨湰锛屼笖鍙鏁板瓧绔彛銆傛嫾涓嶅嚭鍦板潃鏃舵寜閽疆鐏般€?
+| 浠庡摢閲岃闂鐞嗛〉 | 鐐广€屾墦寮€銆嶈烦鍒?|
 | --- | --- |
 | `http://192.168.10.10/app/customIcon/` | `http://192.168.10.10:8080/` |
-| `https://abc123.fnos.net/app/customIcon/`（FN Connect） | `https://abc123.fnos.net/app/customIcon/p/8080/` |
-| `https://nas.example.com/app/customIcon/`（反代域名） | `https://nas.example.com/app/customIcon/p/8080/` |
+| `https://abc123.fnos.net/app/customIcon/`锛團N Connect锛?| `https://abc123.fnos.net/app/customIcon/p/8080/` |
+| `https://nas.example.com/app/customIcon/`锛堝弽浠ｅ煙鍚嶏級 | `https://nas.example.com/app/customIcon/p/8080/` |
 
-## 数据自愈
+## 鏁版嵁鑷剤
 
-| 机制 | 说明 |
+| 鏈哄埗 | 璇存槑 |
 | --- | --- |
-| `entry.state` | appcenter 安装/升级会把非 `config` 声明条目置成 `upgrading`，桌面只渲染 `running`。`cmd/install_callback`、`cmd/upgrade_callback` 事后置回。 |
-| `appcenter.app_service` | appcenter 按 `ui/config` 对账重建这张表，用户自建行被删、行 id 每次都变。`gateway/heal.go` 启动时、每 60 秒、每次写请求后按 `trim_sac.entry` 补回（幂等，`CUSTOMICON_HEAL=0` 可关）。 |
-| 图标图片 | `index.cgi` 把 png 写在 `ui/images/`，升级整包覆盖就没了。`gateway/images.go` 快照进 `trim_sac.customicon_image_bak`（`file_name` / `data bytea` / `size`，走 psql stdin），文件缺失或 0 字节时写回。 |
+| `entry.state` | appcenter 瀹夎/鍗囩骇浼氭妸闈?`config` 澹版槑鏉＄洰缃垚 `upgrading`锛屾闈㈠彧娓叉煋 `running`銆俙cmd/install_callback`銆乣cmd/upgrade_callback` 浜嬪悗缃洖銆?|
+| `appcenter.app_service` | appcenter 鎸?`ui/config` 瀵硅处閲嶅缓杩欏紶琛紝鐢ㄦ埛鑷缓琛岃鍒犮€佽 id 姣忔閮藉彉銆俙gateway/heal.go` 鍚姩鏃躲€佹瘡 60 绉掋€佹瘡娆″啓璇锋眰鍚庢寜 `trim_sac.entry` 琛ュ洖锛堝箓绛夛紝`CUSTOMICON_HEAL=0` 鍙叧锛夈€?|
+| 鍥炬爣鍥剧墖 | `index.cgi` 鎶?png 鍐欏湪 `ui/images/`锛屽崌绾ф暣鍖呰鐩栧氨娌′簡銆俙gateway/images.go` 蹇収杩?`trim_sac.customicon_image_bak`锛坄file_name` / `data bytea` / `size`锛岃蛋 psql stdin锛夛紝鏂囦欢缂哄け鎴?0 瀛楄妭鏃跺啓鍥炪€?|
 
-健康检查 `/__gateway/health` 会输出 `heal` 与 `images` 段；自愈出错不影响请求。
-
-## 构建
+鍋ュ悍妫€鏌?`/__gateway/health` 浼氳緭鍑?`heal` 涓?`images` 娈碉紱鑷剤鍑洪敊涓嶅奖鍝嶈姹傘€?
+## 鏋勫缓
 
 ```bash
-# 1. 交叉编译网关（产物是 linux/amd64 静态 ELF）
-powershell -File gateway/build.ps1
+# 1. 浜ゅ弶缂栬瘧缃戝叧锛堜骇鐗╂槸 linux/amd64 闈欐€?ELF锛?powershell -File gateway/build.ps1
 cp gateway/customIcon-gateway app/ui/customIcon-gateway
 
-# 2. 改界面后重新注入（幂等）
+# 2. 鏀圭晫闈㈠悗閲嶆柊娉ㄥ叆锛堝箓绛夛級
 python tools/inject-ui.py --write
 
-# 3. 打包：app/{dist,ui,config} → app.tgz，manifest 的 checksum 必须等于 app.tgz 的 md5
-#    发布版 manifest 以上一版包内 manifest 为基底，只改 version 与 checksum
+# 3. 鎵撳寘锛歛pp/{dist,ui,config} 鈫?app.tgz锛宮anifest 鐨?checksum 蹇呴』绛変簬 app.tgz 鐨?md5
+#    鍙戝竷鐗?manifest 浠ヤ笂涓€鐗堝寘鍐?manifest 涓哄熀搴曪紝鍙敼 version 涓?checksum
 ```
 
-`.gitignore` 排除了 `build/` 与 `gateway/customIcon-gateway`，**fpk 与本地编译产物不入库**。
+`.gitignore` 鎺掗櫎浜?`build/` 涓?`gateway/customIcon-gateway`锛?*fpk 涓庢湰鍦扮紪璇戜骇鐗╀笉鍏ュ簱**銆?
+## 楠岃瘉
 
-## 验证
-
-| 命令 | 覆盖 |
+| 鍛戒护 | 瑕嗙洊 |
 | --- | --- |
-| `go test ./...`（在 `gateway/`） | 前缀重写、gzip 协商、Location、JS 注入、自愈 SQL |
-| `node tools/verify-proxy-dom.mjs` | 真浏览器 15 条：无根路径泄漏 / 无 4xx / SW 被拦 / 静态+运行时资源带前缀 / Worker 内 fetch / WebSocket 101 透传 |
-| `node tools/verify-open.mjs` | 「打开」四种情况真的加载出应用页面 |
-| `node tools/verify-ui.mjs` | 多视口：无横向溢出、卡片化、页脚、空态、深色 |
-| `bash tools/verify.sh` | 在 NAS 上逐项断言数据形态、网关版本、代理路由、图片快照 |
+| `go test ./...`锛堝湪 `gateway/`锛?| 鍓嶇紑閲嶅啓銆乬zip 鍗忓晢銆丩ocation銆丣S 娉ㄥ叆銆佽嚜鎰?SQL |
+| `node tools/verify-proxy-dom.mjs` | 鐪熸祻瑙堝櫒 15 鏉★細鏃犳牴璺緞娉勬紡 / 鏃?4xx / SW 琚嫤 / 闈欐€?杩愯鏃惰祫婧愬甫鍓嶇紑 / Worker 鍐?fetch / WebSocket 101 閫忎紶 |
+| `node tools/verify-open.mjs` | 銆屾墦寮€銆嶅洓绉嶆儏鍐电湡鐨勫姞杞藉嚭搴旂敤椤甸潰 |
+| `node tools/verify-ui.mjs` | 澶氳鍙ｏ細鏃犳í鍚戞孩鍑恒€佸崱鐗囧寲銆侀〉鑴氥€佺┖鎬併€佹繁鑹?|
+| `bash tools/verify.sh` | 鍦?NAS 涓婇€愰」鏂█鏁版嵁褰㈡€併€佺綉鍏崇増鏈€佷唬鐞嗚矾鐢便€佸浘鐗囧揩鐓?|
 
-前缀代理的验证需要一个假面板：`tools/fakeapp.js` 会 gzip、发 `url(/`、三种引号 `fetch`、运行时赋值 `img.src`、注册 SW、建 Worker、做真 WS 升级、302 到自己的绝对地址。跑法是把它放在目标端口起一个进程，再由网关代理到它：
-
+鍓嶇紑浠ｇ悊鐨勯獙璇侀渶瑕佷竴涓亣闈㈡澘锛歚tools/fakeapp.js` 浼?gzip銆佸彂 `url(/`銆佷笁绉嶅紩鍙?`fetch`銆佽繍琛屾椂璧嬪€?`img.src`銆佹敞鍐?SW銆佸缓 Worker銆佸仛鐪?WS 鍗囩骇銆?02 鍒拌嚜宸辩殑缁濆鍦板潃銆傝窇娉曟槸鎶婂畠鏀惧湪鐩爣绔彛璧蜂竴涓繘绋嬶紝鍐嶇敱缃戝叧浠ｇ悊鍒板畠锛?
 ```bash
-node tools/fakeapp.js &                       # 假面板，默认 18081
+node tools/fakeapp.js &                       # 鍋囬潰鏉匡紝榛樿 18081
 CUSTOMICON_HEAL=0 gateway/customIcon-gateway \
   --listen tcp:0.0.0.0:18080 --prefix /app/customIcon \
-  --appdest app/ui --socket /tmp/gw.sock &    # --appdest 必须指向含 index.cgi 的目录
-
+  --appdest app/ui --socket /tmp/gw.sock &    # --appdest 蹇呴』鎸囧悜鍚?index.cgi 鐨勭洰褰?
 GW_HOST=127.0.0.1 GW_PORT=18080 APP_PORT=18081 node tools/verify-proxy-dom.mjs
 ```
 
-本机预览管理界面用 `python tools/preview-mock.py 18080`。
+鏈満棰勮绠＄悊鐣岄潰鐢?`python tools/preview-mock.py 18080`銆?
+> 娉ㄦ剰锛欴ocker Desktop 鐨勭鍙ｆ槧灏勫湪 Windows 涓婂彧鍑虹幇鍦?WSL vEthernet 鍦板潃锛堝 `172.21.208.1`锛夛紝`127.0.0.1` 杩炰笉閫氾紝楠岃瘉鑴氭湰鐢?`GW_HOST` 鎸囧畾銆?
+## 宸茬煡闄愬埗
 
-> 注意：Docker Desktop 的端口映射在 Windows 上只出现在 WSL vEthernet 地址（如 `172.21.208.1`），`127.0.0.1` 连不通，验证脚本用 `GW_HOST` 指定。
-
-## 已知限制
-
-- `app/ui/index.cgi` 是编译产物，源码不在本仓库。它插入条目时仍会写 `http://<host>/cgi/ThirdParty/customIcon/index.cgi/?toURL=...`，网关会在启动与每次增改后改写回 `/app/customIcon/?toURL=...`（`CUSTOMICON_NORMALIZE=0` 可关）。已有图标要立刻修正：
-
+- `app/ui/index.cgi` 鏄紪璇戜骇鐗╋紝婧愮爜涓嶅湪鏈粨搴撱€傚畠鎻掑叆鏉＄洰鏃朵粛浼氬啓 `http://<host>/cgi/ThirdParty/customIcon/index.cgi/?toURL=...`锛岀綉鍏充細鍦ㄥ惎鍔ㄤ笌姣忔澧炴敼鍚庢敼鍐欏洖 `/app/customIcon/?toURL=...`锛坄CUSTOMICON_NORMALIZE=0` 鍙叧锛夈€傚凡鏈夊浘鏍囪绔嬪埢淇锛?
   ```bash
   bash /var/apps/customIcon/cmd/main fix
   ```
 
-- 网关的可选口径：`-uri-mode` / `CUSTOMICON_URI_MODE` 为 `legacy`（默认）/ `stripped` / `native`，换新版 `index.cgi` 时切换。`legacy` 是必须的：`index.cgi` 的 `handleRequest` 第一步是 `SplitN(r.URL.Path, "index.cgi", 2)`，切不出来就 302，所以网关必须「报旧不报新」，否则重定向打不完。
-- 中继流量落在 `10.126.126.0/24` 隧道网段，抓 5666 抓不到，排障用 `tools/relay-what.sh`。
+- 缃戝叧鐨勫彲閫夊彛寰勶細`-uri-mode` / `CUSTOMICON_URI_MODE` 涓?`legacy`锛堥粯璁わ級/ `stripped` / `native`锛屾崲鏂扮増 `index.cgi` 鏃跺垏鎹€俙legacy` 鏄繀椤荤殑锛歚index.cgi` 鐨?`handleRequest` 绗竴姝ユ槸 `SplitN(r.URL.Path, "index.cgi", 2)`锛屽垏涓嶅嚭鏉ュ氨 302锛屾墍浠ョ綉鍏冲繀椤汇€屾姤鏃т笉鎶ユ柊銆嶏紝鍚﹀垯閲嶅畾鍚戞墦涓嶅畬銆?- 涓户娴侀噺钀藉湪 `10.126.126.0/24` 闅ч亾缃戞锛屾姄 5666 鎶撲笉鍒帮紝鎺掗殰鐢?`tools/relay-what.sh`銆?
+## 鍙樻洿鍘嗗彶
 
-## 变更历史
-
-| 版本 | 主题 |
+| 鐗堟湰 | 涓婚 |
 | --- | --- |
-| **2.5.3** | 中继前缀代理真正覆盖运行时地址：删 `Accept-Encoding` 修复 gzip 损坏；HTML/CSS/JS 全重写；shim 覆盖 fetch/XHR/WS/Worker/同源绝对地址/DOM 属性；每个 JS 前置 shim（worker 内生效）；SW 注册拒绝 |
-| 2.5.0–2.5.2 | 界面覆盖层（移动端卡片化、页脚收成一行）、「打开」改原生 `<a>` 当前页导航、中继代理逐轮修复（`(` 后误写成反引号、`br`/`zstd` 透传、Location 绝对地址） |
-| 2.4.9 | 图标图片持久化：快照进 `trim_sac.customicon_image_bak`，自愈写回；`health.images` |
-| 2.4.7 | 手机 App 点图标报「暂无权限」：根因是 `entry.url` 端口形态，改成路径形态；`healEntryPathURLSQL` |
-| 2.4.6 | 访问路径与自定义 URL 分离（`full_url` 自动生成、只读）；图标名 `"` / `\` 前后缀清理 |
-| 2.4.5 | `app_service` 自愈（按 `trim_sac.entry` 补行 + 补网关映射） |
-| 2.4.3 | `/p/<port>/` 反向代理上线；裸端口行迁移；中继拒绝发生在 `trim-connect`，与 `authorization_path` 无关 |
-| 2.4.2 | 升级后图标消失：`state='upgrading'` 不自动恢复，回调置回 `running` |
-| 2.4.1 | 网关按老 CGI 世界观跑（`REQUEST_URI` 报旧路径、CGI 工作目录取 `ui/`），修「重定向你太多次」 |
-| 2.4.0 | 入口迁到统一网关 `/app/customIcon`，网关接管 service 生命周期 |
+| **2.5.3** | 涓户鍓嶇紑浠ｇ悊鐪熸瑕嗙洊杩愯鏃跺湴鍧€锛氬垹 `Accept-Encoding` 淇 gzip 鎹熷潖锛汬TML/CSS/JS 鍏ㄩ噸鍐欙紱shim 瑕嗙洊 fetch/XHR/WS/Worker/鍚屾簮缁濆鍦板潃/DOM 灞炴€э紱姣忎釜 JS 鍓嶇疆 shim锛坵orker 鍐呯敓鏁堬級锛汼W 娉ㄥ唽鎷掔粷 |
+| 2.5.0鈥?.5.2 | 鐣岄潰瑕嗙洊灞傦紙绉诲姩绔崱鐗囧寲銆侀〉鑴氭敹鎴愪竴琛岋級銆併€屾墦寮€銆嶆敼鍘熺敓 `<a>` 褰撳墠椤靛鑸€佷腑缁т唬鐞嗛€愯疆淇锛坄(` 鍚庤鍐欐垚鍙嶅紩鍙枫€乣br`/`zstd` 閫忎紶銆丩ocation 缁濆鍦板潃锛?|
+| 2.4.9 | 鍥炬爣鍥剧墖鎸佷箙鍖栵細蹇収杩?`trim_sac.customicon_image_bak`锛岃嚜鎰堝啓鍥烇紱`health.images` |
+| 2.4.7 | 鎵嬫満 App 鐐瑰浘鏍囨姤銆屾殏鏃犳潈闄愩€嶏細鏍瑰洜鏄?`entry.url` 绔彛褰㈡€侊紝鏀规垚璺緞褰㈡€侊紱`healEntryPathURLSQL` |
+| 2.4.6 | 璁块棶璺緞涓庤嚜瀹氫箟 URL 鍒嗙锛坄full_url` 鑷姩鐢熸垚銆佸彧璇伙級锛涘浘鏍囧悕 `"` / `\` 鍓嶅悗缂€娓呯悊 |
+| 2.4.5 | `app_service` 鑷剤锛堟寜 `trim_sac.entry` 琛ヨ + 琛ョ綉鍏虫槧灏勶級 |
+| 2.4.3 | `/p/<port>/` 鍙嶅悜浠ｇ悊涓婄嚎锛涜８绔彛琛岃縼绉伙紱涓户鎷掔粷鍙戠敓鍦?`trim-connect`锛屼笌 `authorization_path` 鏃犲叧 |
+| 2.4.2 | 鍗囩骇鍚庡浘鏍囨秷澶憋細`state='upgrading'` 涓嶈嚜鍔ㄦ仮澶嶏紝鍥炶皟缃洖 `running` |
+| 2.4.1 | 缃戝叧鎸夎€?CGI 涓栫晫瑙傝窇锛坄REQUEST_URI` 鎶ユ棫璺緞銆丆GI 宸ヤ綔鐩綍鍙?`ui/`锛夛紝淇€岄噸瀹氬悜浣犲お澶氭銆?|
+| 2.4.0 | 鍏ュ彛杩佸埌缁熶竴缃戝叧 `/app/customIcon`锛岀綉鍏虫帴绠?service 鐢熷懡鍛ㄦ湡 |
 
-工具清单见 `tools/`，每个脚本默认 dry-run，写库需 `--apply` 且会先建备份表。
+宸ュ叿娓呭崟瑙?`tools/`锛屾瘡涓剼鏈粯璁?dry-run锛屽啓搴撻渶 `--apply` 涓斾細鍏堝缓澶囦唤琛ㄣ€?
