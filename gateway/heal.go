@@ -19,8 +19,8 @@ const healControlJSON = `{"show":0,"showRoute":0,"auth":0,"port":1,"path":1,"ful
 // 桌面/App 解析路径型条目要用的网关 socket（对外的稳定路径，不是 target 的真实路径）
 const healGatewaySocket = "/var/apps/customIcon/target/customIcon.sock"
 
-// healPathExpr 返回「条目的访问路径」表达式：
-// 还是裸端口的行顺手迁成代理路径；已经迁过的直接用它的 path。
+// healPathExpr 返回「中继访问路径」表达式，也就是写进 full_url（自定义URL）的值：
+// 还是裸端口的行按 port 拼，已经迁过的行直接用它自己的 path。
 func healPathExpr(prefix, alias string) string {
 	p := `'` + prefix + `/p/'`
 	return `case when ` + alias + `.url::jsonb ? 'port'` +
@@ -28,23 +28,40 @@ func healPathExpr(prefix, alias string) string {
 		` else coalesce(` + alias + `.url::jsonb ->> 'path', '/') end`
 }
 
+// healURLExpr 返回「访问路径」表达式，保持应用原本的语义：http://${host}:端口+路径。
+// 用户维护的就是这两个字段（端口腔、路径），不能把代理地址塞这里，否则编辑表单
+// 校验不过（路径必须以 / 或 http(s) 开头）、表格列宽也会被撑坏。
+func healURLExpr(alias string) string {
+	return `case when ` + alias + `.url::jsonb ? 'port'` +
+		` then 'http://${host}:' || (` + alias + `.url::jsonb ->> 'port') || coalesce(` + alias + `.url::jsonb ->> 'path', '/')` +
+		` else 'http://${host}:' || substring(` + alias + `.url::jsonb ->> 'path' from '/p/([0-9]+)')` +
+		` || coalesce(substring(` + alias + `.url::jsonb ->> 'path' from '/p/[0-9]+(.*)$'), '/') end`
+}
+
+// healTitleExpr 清掉标题里被存成 JSON 字符串的引号和反斜杠（库里存的是 \"magpie\"）。
+func healTitleExpr(alias string) string {
+	return `trim(both '"' from replace(coalesce(` + alias + `.title, ` + alias + `.service_name), '\', ''))`
+}
+
 // healGenSQL 在 trim_sac 上跑：每行返回「service_name<TAB>INSERT 语句」。
 // 用 format() 生成 INSERT，跟 index.cgi 的 createService 列与拼法一致。
+// url/访问路径保持原样（http://${host}:端口+路径），中继规则单独放 full_url。
 func healGenSQL(appID int, prefix, appName string) string {
-	path := healPathExpr(prefix, "e")
+	urlExpr := healURLExpr("e")
+	proxyExpr := healPathExpr(prefix, "e")
 	return `select e.service_name || E'\t' || format(` +
 		`'INSERT INTO app_service (app_id, service_name, title, icon, "type", url, default_url, is_admin, control, full_url) ` +
 		`VALUES (%s, %L, %L, %L, %L, %L, %L, %L, %L, %L);', ` +
 		fmt.Sprintf("%d, ", appID) +
 		`e.service_name, ` +
-		`trim(both '"' from coalesce(e.title, e.service_name)), ` +
+		healTitleExpr("e") + `, ` +
 		`replace(coalesce(e.icon, ''), '/app-center-static/serviceicon/` + appName + `/', ''), ` +
 		`coalesce(e.open_type, 'iframe'), ` +
-		`'://${host}' || (` + path + `), ` +
-		`'://${host}' || (` + path + `), ` +
+		`(` + urlExpr + `), ` +
+		`(` + urlExpr + `), ` +
 		`coalesce(e.is_admin, true), ` +
 		`'` + healControlJSON + `', ` +
-		`(` + path + `)) ` +
+		`(` + proxyExpr + `)) ` +
 		`from entry e ` +
 		`where e.service_name like '` + appName + `.%' ` +
 		`  and e.service_name <> '` + appName + `.Application' ` +
@@ -58,6 +75,43 @@ func healEntryMapSQL(prefix, appName, socket string) string {
 		`where service_name like '` + appName + `.%' ` +
 		`  and service_name <> '` + appName + `.Application' ` +
 		`  and (coalesce(gateway_prefix, '') = '' or coalesce(gateway_socket, '') = '')`
+}
+
+// healEntryPathURLSQL 把桌面/App 条目的访问规则固定成中继路径形态：
+//   entry.url = {"path":"/app/customIcon/p/<port><rest>"}
+// 实测（v2.4.6 真机）：手机 App 点图标读的是 entry.url —— 端口形态（含 port 键）会被
+// 中继按裸端口处理，直接回「暂无权限访问该服务」；路径形态才走 5666 上的 /app/customIcon。
+// app_service 那套（编辑表单维护的端口+路径）不受影响，仍由 healRepairSQL 保持端口形态。
+func healEntryPathURLSQL(prefix, appName string) string {
+	portExpr := `(url::jsonb ->> 'port')`
+	restExpr := `coalesce(url::jsonb ->> 'path', '/')`
+	return `update entry set url = json_build_object('path', '` + prefix + `/p/' || ` + portExpr + ` || ` + restExpr + `), ` +
+		`update_time = now() ` +
+		`where service_name like '` + appName + `.%' ` +
+		`  and service_name <> '` + appName + `.Application' ` +
+		`  and coalesce(open_type, 'iframe') = 'iframe' ` +
+		`  and url::jsonb ? 'port' ` +
+		`  and ` + portExpr + ` is not null`
+}
+
+// healRepairSQL 把 v2.4.3 那一版改坏的行改回来：
+// url/访问路径 恢复成 http://${host}:端口+路径（用户维护的语义），
+// 中继规则挪到 full_url（自定义URL），标题里的转义引号一起清掉。
+func healRepairSQL(appID int, prefix, appName string) string {
+	// url 里现在是 ://${host}<prefix>/p/<port><rest>，把 port/rest 抠回来
+	portExpr := `substring(url from '/p/([0-9]+)')`
+	restExpr := `coalesce(substring(url from '/p/[0-9]+(.*)$'), '/')`
+	proxyExpr := `'` + prefix + `/p/' || ` + portExpr + ` || ` + restExpr
+	return `update app_service set ` +
+		`url         = 'http://${host}:' || ` + portExpr + ` || ` + restExpr + `, ` +
+		`default_url = 'http://${host}:' || ` + portExpr + ` || ` + restExpr + `, ` +
+		`full_url    = ` + proxyExpr + `, ` +
+		`title       = trim(both '"' from replace(title, '\', '')) ` +
+		`where app_id = ` + fmt.Sprintf("%d", appID) + ` ` +
+		`  and service_name like '` + appName + `.%' ` +
+		`  and service_name <> '` + appName + `.Application' ` +
+		`  and url like '://${host}` + prefix + `/p/%' ` +
+		`  and ` + portExpr + ` is not null`
 }
 
 // missingInserts 从「service_name<TAB>INSERT」里挑出库里还没有的那些。
@@ -86,6 +140,37 @@ func missingInserts(gen string, existing map[string]bool) (string, []string) {
 	return sb.String(), names
 }
 
+// healProxyURLSQL 把「自定义URL」列固定成生成的中继地址：
+// 端口 + 路径 从 url 里取，拼成 <prefix>/p/<port><rest>。
+// 用户不用手填，表单里那栏留空也会被这里写成可用的中继地址；手填了不一致的也按生成的覆盖。
+func healProxyURLSQL(appID int, prefix, appName string) string {
+	portExpr := `substring(url from '^https?://[^/:]+:([0-9]+)')`
+	restExpr := `coalesce(substring(url from '^https?://[^/:]+:[0-9]+(/.*)$'), '/')`
+	want := `'` + prefix + `/p/' || ` + portExpr + ` || ` + restExpr
+	return `update app_service set full_url = ` + want + ` ` +
+		`where app_id = ` + fmt.Sprintf("%d", appID) + ` ` +
+		`  and service_name like '` + appName + `.%' ` +
+		`  and service_name <> '` + appName + `.Application' ` +
+		`  and "type" = 'iframe' ` +
+		`  and url ~ '^https?://[^/:]+:[0-9]+' ` +
+		`  and coalesce(full_url, '') is distinct from ` + want
+}
+
+// healEntryProxyURLSQL 桌面/App 条目上的中继地址，规则同 `healProxyURLSQL`。
+// 两种 url 形态都吃：带 port 的（端口形态）和已经是 /p/<port>/ 的（路径形态）。
+func healEntryProxyURLSQL(prefix, appName string) string {
+	portExpr := `coalesce(url::jsonb ->> 'port', substring(url::jsonb ->> 'path' from '/p/([0-9]+)'))`
+	restExpr := `case when url::jsonb ? 'port' then coalesce(url::jsonb ->> 'path', '/') ` +
+		`else coalesce(substring(url::jsonb ->> 'path' from '/p/[0-9]+(.*)$'), '/') end`
+	want := `'` + prefix + `/p/' || ` + portExpr + ` || ` + restExpr
+	return `update entry set full_url = ` + want + `, update_time = now() ` +
+		`where service_name like '` + appName + `.%' ` +
+		`  and service_name <> '` + appName + `.Application' ` +
+		`  and coalesce(open_type, 'iframe') = 'iframe' ` +
+		`  and ` + portExpr + ` is not null ` +
+		`  and coalesce(full_url, '') is distinct from ` + want
+}
+
 // healIcons 补齐 app_service，并给条目补网关映射。返回一句话摘要。
 func (g *gateway) healIcons() (string, error) {
 	appName := "customIcon"
@@ -99,6 +184,15 @@ func (g *gateway) healIcons() (string, error) {
 	appIDRaw = strings.TrimSpace(appIDRaw)
 	if appIDRaw == "" {
 		return "", fmt.Errorf("appcenter.app 里没有 %s", appName)
+	}
+
+	// 先把被 v2.4.3 改坏的访问路径恢复成原形态（端口 + 路径），中继规则挪到 full_url
+	var parts []string
+	appID := atoiOrZero(appIDRaw)
+	if out, err := g.runPSQL("-d", "appcenter", "-c", healRepairSQL(appID, prefix, appName)); err != nil {
+		parts = append(parts, "恢复访问路径失败: "+err.Error())
+	} else if s := strings.TrimSpace(out); s != "" && !strings.HasSuffix(s, "UPDATE 0") {
+		parts = append(parts, "访问路径改回原形态: "+strings.ReplaceAll(s, "\n", " "))
 	}
 
 	// 已存在的行
@@ -121,12 +215,29 @@ func (g *gateway) healIcons() (string, error) {
 	}
 	inserts, names := missingInserts(gen, existing)
 
-	var parts []string
 	if len(names) > 0 {
 		if _, err := g.runPSQL("-d", "appcenter", "-c", inserts); err != nil {
 			return "", fmt.Errorf("补 app_service 失败: %w", err)
 		}
 		parts = append(parts, fmt.Sprintf("补回 app_service %d 行: %s", len(names), strings.Join(names, " ")))
+	}
+
+	// 中继地址固定成生成值：用户不用手填自定义URL，列表里直接显示可用的 FN Connect 相对路径
+	if out, err := g.runPSQL("-d", "appcenter", "-c", healProxyURLSQL(appID, prefix, appName)); err != nil {
+		parts = append(parts, "生成自定义URL失败: "+err.Error())
+	} else if s := strings.TrimSpace(out); s != "" && !strings.HasSuffix(s, "UPDATE 0") {
+		parts = append(parts, "生成自定义URL: "+strings.ReplaceAll(s, "\n", " "))
+	}
+	if out, err := g.runPSQL("-d", "trim_sac", "-c", healEntryProxyURLSQL(prefix, appName)); err != nil {
+		parts = append(parts, "生成条目中继地址失败: "+err.Error())
+	} else if s := strings.TrimSpace(out); s != "" && !strings.HasSuffix(s, "UPDATE 0") {
+		parts = append(parts, "生成条目中继地址: "+strings.ReplaceAll(s, "\n", " "))
+	}
+	// 桌面/App 条目的访问规则固定成路径形态：手机 App 读 entry.url，端口形态会被中继当裸端口拒掉
+	if out, err := g.runPSQL("-d", "trim_sac", "-c", healEntryPathURLSQL(prefix, appName)); err != nil {
+		parts = append(parts, "条目访问规则改路径形态失败: "+err.Error())
+	} else if s := strings.TrimSpace(out); s != "" && !strings.HasSuffix(s, "UPDATE 0") {
+		parts = append(parts, "条目访问规则改路径形态: "+strings.ReplaceAll(s, "\n", " "))
 	}
 
 	// 网关映射（路径型条目没有它，桌面和 App 解析不出来）
@@ -171,6 +282,9 @@ func (g *gateway) startHeal(interval time.Duration) {
 			g.lastHealOut = res
 		}
 		g.mu.Unlock()
+		// 图标图片的持久化：升级覆盖掉 app 目录里的 images/*.png 后，按库里的快照写回。
+		// 放在自愈报错分支之前，自愈失败也要还原图片。
+		g.syncImages(tag)
 		if err != nil {
 			log.Printf("%s自愈失败（不影响运行）: %v", tag, err)
 			return

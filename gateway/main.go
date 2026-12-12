@@ -37,7 +37,7 @@ import (
 )
 
 const (
-	version = "2.4.5-gateway"
+	version = "2.5.3-gateway"
 
 	// legacyPrefix 是历史入口前缀（trim_http_cgi 托管），需要从任何响应里抹掉。
 	legacyPrefix = "/cgi/ThirdParty/customIcon/index.cgi"
@@ -98,6 +98,9 @@ type gateway struct {
 	lastHealAt  time.Time
 	lastHealOut string
 	lastHealErr string
+	lastImageAt  time.Time
+	lastImageOut string
+	lastImageErr string
 }
 
 func main() {
@@ -421,22 +424,26 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 触发一次后置规整：新增/更新图标后把库里的绝对地址抹成网关相对路径
-	if g.cfg.Normalize && (r.Method == http.MethodPost || r.Method == http.MethodPut) &&
-		strings.HasPrefix(pathInfo, "/services") && status < 400 {
+	// 触发一次后置规整：新增/更新图标后把库里的绝对地址抹成网关相对路径，
+	// 并把「自定义URL」固定成生成的中继地址（用户不用手填）。
+	if (g.cfg.Normalize || g.cfg.Heal) && status < 400 && isWriteMethod(r.Method) {
 		go func() {
-			if res, err := g.normalizeURLs(); err != nil {
-				log.Printf("后置规整 app_service 失败: %v", err)
-			} else if strings.TrimSpace(res) != "" {
-				log.Printf("后置规整 app_service: %s", strings.ReplaceAll(strings.TrimSpace(res), "\n", " | "))
+			if g.cfg.Normalize {
+				if res, err := g.normalizeURLs(); err != nil {
+					log.Printf("后置规整 app_service 失败: %v", err)
+				} else if strings.TrimSpace(res) != "" {
+					log.Printf("后置规整 app_service: %s", strings.ReplaceAll(strings.TrimSpace(res), "\n", " | "))
+				}
 			}
-			// 新建/改过的图标可能已经被 appcenter 的对账清掉，顺手补一次
+			// healIcons 里包含：访问路径还原 + 中继地址生成 + 补缺失行 + 补网关映射
 			if g.cfg.Heal {
 				if res, err := g.healIcons(); err != nil {
 					log.Printf("后置自愈失败: %v", err)
 				} else if res != "" {
 					log.Printf("后置自愈: %s", res)
 				}
+				// 刚上传的图存进快照表；升级覆盖掉的文件按快照写回
+				g.syncImages("后置")
 			}
 		}()
 	}
@@ -450,6 +457,11 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(body)
 	}
+}
+
+// isWriteMethod 只认会改动数据的写方法；DELETE 不算 —— 用户删掉的图标不该被自愈再补回来。
+func isWriteMethod(m string) bool {
+	return m == http.MethodPost || m == http.MethodPut || m == http.MethodPatch
 }
 
 func (g *gateway) serveHealth(w http.ResponseWriter) {
@@ -466,6 +478,13 @@ func (g *gateway) serveHealth(w http.ResponseWriter) {
 		"last_at":   g.lastHealAt.Format(time.RFC3339),
 		"last_out":  g.lastHealOut,
 		"last_err":  g.lastHealErr,
+	}
+	images := map[string]any{
+		"enabled":  g.cfg.Heal,
+		"dir":      g.imagesDir(),
+		"last_at":  g.lastImageAt.Format(time.RFC3339),
+		"last_out": g.lastImageOut,
+		"last_err": g.lastImageErr,
 	}
 	g.mu.Unlock()
 
@@ -487,6 +506,7 @@ func (g *gateway) serveHealth(w http.ResponseWriter) {
 		"self_redirects": g.selfRedirect.Load(),
 		"normalize":      norm,
 		"heal":           heal,
+		"images":         images,
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -796,6 +816,12 @@ func (g *gateway) normalizeURLs() (string, error) {
 }
 
 func (g *gateway) runPSQL(args ...string) (string, error) {
+	return g.runPSQLInput("", args...)
+}
+
+// runPSQLInput 与 runPSQL 相同，但把 input 从 stdin 喂给 psql —— 图标快照要写几十上百 KB
+// 的 bytea，塞命令行参数会顶到 ARG_MAX，所以走 stdin。
+func (g *gateway) runPSQLInput(input string, args ...string) (string, error) {
 	try := [][]string{
 		append([]string{"-u", "postgres", "psql"}, args...),
 		append([]string{"psql"}, args...),
@@ -812,6 +838,9 @@ func (g *gateway) runPSQL(args ...string) (string, error) {
 				"PGHOST=/var/run/postgresql",
 				"PGUSER=postgres",
 			)
+		}
+		if input != "" {
+			cmd.Stdin = strings.NewReader(input)
 		}
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout = &stdout

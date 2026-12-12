@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"encoding/json"
 	"errors"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -93,31 +97,62 @@ func (g *gateway) serveProxy(w http.ResponseWriter, r *http.Request, pathInfo st
 			// 保留原始 Host：不少面板据此拼绝对地址，改成 127.0.0.1 反而更糟
 			pr.Out.Host = pr.In.Host
 			pr.SetXForwarded()
+			// 关键：不能让上游压缩。ReverseProxy 会原样转达浏览器的 Accept-Encoding，
+			// 上游回 gzip/br 之后，下面的字节级路径重写跑在压缩流上等于什么也没改。
+			// 删掉它，transport 才会自己加 gzip 并透明解压，拿到的永远是明文。
+			pr.Out.Header.Del("Accept-Encoding")
 			pr.Out.Header.Set("X-Forwarded-Prefix", base)
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			rewriteLocation(resp.Header, base)
+			rewriteLocation(resp.Header, base, tgt.Port, r.Host)
 			rewriteCookies(resp.Header, base)
-			if !strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+			// 被代理的面板常带一份只允许自己 origin 的 CSP，套在我们的前缀下会被拦
+			resp.Header.Del("Content-Security-Policy")
+			resp.Header.Del("Content-Security-Policy-Report-Only")
+
+			rewriteHTMLType, rewriteCSSType := rewriteTarget(resp.Header.Get("Content-Type"))
+			// 页面里的 shim 管不到 Worker/Service Worker 脚本内部，也管不到动态 import 出来的模块。
+			// 浏览器请求 Worker 脚本时 Sec-Fetch-Dest 并不可靠（实测拿不到 worker），
+			// 所以对经过代理的 JS 响应一律前置同一套前缀函数，脚本里第一件事就把地址补全。
+			jsScript := isScriptType(resp.Header.Get("Content-Type"))
+			if !rewriteHTMLType && !rewriteCSSType && !jsScript {
 				return nil
 			}
-			body, err := io.ReadAll(io.LimitReader(resp.Body, proxyMaxBody+1))
+			body, decoded, err := decodeBody(resp)
 			if err != nil {
-				return err
+				log.Printf("反向代理 127.0.0.1:%d 响应体读取失败，原样透传: %v", tgt.Port, err)
+				return nil
 			}
-			_ = resp.Body.Close()
-			if len(body) > proxyMaxBody {
-				log.Printf("反向代理 127.0.0.1:%d 的 HTML 超过 %d 字节，原样透传", tgt.Port, proxyMaxBody)
+			if !decoded {
+				// br/zstd 之类解不开的编码：原样退回，宁可没重写也不要把内容弄坏
 				resp.Body = io.NopCloser(bytes.NewReader(body))
 				resp.ContentLength = int64(len(body))
 				return nil
 			}
-			out := rewriteHTML(body, base)
+			if len(body) > proxyMaxBody {
+				log.Printf("反向代理 127.0.0.1:%d 的响应超过 %d 字节，原样透传", tgt.Port, proxyMaxBody)
+				resp.Body = io.NopCloser(bytes.NewReader(body))
+				resp.ContentLength = int64(len(body))
+				resp.Header.Del("Content-Encoding")
+				resp.Header.Del("ETag")
+				return nil
+			}
+			out := body
+			switch {
+			case rewriteHTMLType:
+				out = rewriteHTML(body, base)
+			case rewriteCSSType:
+				out = prefixRootAbsolute(body, base)
+			case jsScript:
+				out = injectShimScript(body, base)
+			}
 			resp.Body = io.NopCloser(bytes.NewReader(out))
 			resp.ContentLength = int64(len(out))
 			resp.Header.Del("Content-Length")
-			// 被代理的面板常带一份只允许自己 origin 的 CSP，套在我们的前缀下会被拦
-			resp.Header.Del("Content-Security-Policy")
+			resp.Header.Del("Content-Encoding")
+			// 内容变了，上游 ETag 必须失效，否则浏览器拿到改写前的缓存副本
+			resp.Header.Del("ETag")
+			resp.Header.Del("Last-Modified")
 			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, e error) {
@@ -140,8 +175,72 @@ func (g *gateway) serveProxy(w http.ResponseWriter, r *http.Request, pathInfo st
 	proxy.ServeHTTP(w, r)
 }
 
-// rewriteLocation：把上游的根路径跳转补上我们的前缀，绝对地址不动。
-func rewriteLocation(h http.Header, base string) {
+// rewriteTarget：只有 HTML 和 CSS 需要改路径。JS/JSON/字体/图片原样透传
+// （JS 里的绝对路径由注入的运行期 shim 兜）。
+func rewriteTarget(contentType string) (html, css bool) {
+	ct := strings.ToLower(contentType)
+	return strings.Contains(ct, "text/html") || strings.Contains(ct, "application/xhtml+xml"),
+		strings.Contains(ct, "text/css")
+}
+
+// isScriptType：只认真正的 JS 响应，避免把 JSON/HTML 当脚本注入。
+func isScriptType(contentType string) bool {
+	ct := strings.ToLower(contentType)
+	return strings.Contains(ct, "javascript") || strings.Contains(ct, "ecmascript")
+}
+
+// injectShimScript：把页面 shim 去掉 <script> 外壳后前置到 JS 脚本里。
+// worker 里没有 document，shim 里 DOM 部分靠 typeof 守卫自动跳过。
+func injectShimScript(body []byte, base string) []byte {
+	js := proxyShim(base)
+	js = strings.TrimPrefix(js, "<script>")
+	js = strings.TrimSuffix(js, "</script>")
+	out := make([]byte, 0, len(js)+len(body)+2)
+	out = append(out, js...)
+	out = append(out, '\n')
+	return append(out, body...)
+}
+
+// decodeBody 读出响应体并尽量解压。decoded=false 表示这是不认识的压缩编码，
+// 调用方必须原样退回，不能拿压缩字节去做字符串替换。
+func decodeBody(resp *http.Response) (body []byte, decoded bool, err error) {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, proxyMaxBody+1))
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, false, err
+	}
+	switch strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))) {
+	case "", "identity":
+		return raw, true, nil
+	case "gzip", "x-gzip":
+		zr, zerr := gzip.NewReader(bytes.NewReader(raw))
+		if zerr != nil {
+			return raw, false, nil
+		}
+		defer zr.Close()
+		out, rerr := io.ReadAll(zr)
+		if rerr != nil {
+			return raw, false, nil
+		}
+		return out, true, nil
+	case "deflate":
+		fr := flate.NewReader(bytes.NewReader(raw))
+		defer fr.Close()
+		out, rerr := io.ReadAll(fr)
+		if rerr != nil {
+			return raw, false, nil
+		}
+		return out, true, nil
+	default:
+		return raw, false, nil
+	}
+}
+
+// rewriteLocation：把上游的跳转补上我们的前缀。
+//   相对路径            -> base + 原路径
+//   指向自己端口的绝对地址 -> base + 路径（否则浏览器会跳去 内网IP:端口）
+//   指向别的 host 的      -> 不动
+func rewriteLocation(h http.Header, base string, port int, inHost string) {
 	loc := h.Get("Location")
 	if loc == "" {
 		return
@@ -149,13 +248,46 @@ func rewriteLocation(h http.Header, base string) {
 	if strings.HasPrefix(loc, "//") {
 		return // 协议相对地址，指向别的 host，别碰
 	}
-	if !strings.HasPrefix(loc, "/") {
-		return // 相对跳转由 <base> 兜住
-	}
 	if loc == base || strings.HasPrefix(loc, base+"/") {
 		return
 	}
-	h.Set("Location", base+loc)
+	if strings.HasPrefix(loc, "/") {
+		h.Set("Location", base+loc)
+		return
+	}
+	u, err := url.Parse(loc)
+	if err != nil || u.Host == "" {
+		return // 相对跳转由 <base> 兜住
+	}
+	// 端口必须是目标端口：面板常把自己监听端口写进绝对地址，别的端口说明是别的服务，别动
+	uPort := u.Port()
+	if uPort == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			uPort = "443"
+		} else {
+			uPort = "80"
+		}
+	}
+	if uPort != strconv.Itoa(port) {
+		return
+	}
+	host := u.Hostname()
+	myHost := inHost
+	if i := strings.LastIndexByte(myHost, ':'); i >= 0 && !strings.HasSuffix(myHost, "]") {
+		myHost = myHost[:i]
+	}
+	if host != "127.0.0.1" && host != "localhost" && host != "0.0.0.0" && !strings.EqualFold(host, myHost) {
+		return
+	}
+	p := u.EscapedPath()
+	if p == "" {
+		p = "/"
+	}
+	nl := base + p
+	if u.RawQuery != "" {
+		nl += "?" + u.RawQuery
+	}
+	h.Set("Location", nl)
 }
 
 // rewriteCookies：去 Domain、Path 补前缀、去 Secure/SameSite。
@@ -213,23 +345,162 @@ func rewriteOneCookie(c, base string) string {
 
 var headTagRe = regexp.MustCompile(`(?i)<head[^>]*>`)
 
-// 根路径提示符：属性 href="/x"、src="/x"，CSS/JS 里的 url(/x)，以及
-// 内联脚本里的 fetch("/x")、open("/x")。
-var rootAbsoluteHints = []string{`="/`, `='/`, `url(/`, `url('/`, `url("/`, `src=/`, `href=/`, `("/`}
+// 根路径提示符，逐个对应真实写法：
+//   ="/  '/  -> HTML 属性 href="/x"、src='/x'，CSS @import "/x"
+//   ( ` /      -> JS 模板字符串 fetch(`/x`)
+//   ( /        -> CSS url(/x)、JS 里 fetch(/x) 这种不带引号的调用
+//   =/        -> 无引号属性 src=/x
+// 注意第三个和第四个只差一个字符，写错就会漏掉整类资源（CSS url 全 404）。
+var rootAbsoluteHints = []string{
+	`"/`, `'/`,
+	"(" + "`" + "/",
+	"(" + "/",
+	`=/`,
+}
 
-// rewriteHTML 插 <base> 兜住相对链接，再把根绝对路径补上前缀。
+// rewriteHTML 先把正文里的根绝对路径补上前缀，再注入 <base> 和运行期 shim。
+// 顺序不能反：注入的 <base>/<shim> 本身含 "/…"，先注入就会被再套一层前缀。
 func rewriteHTML(body []byte, base string) []byte {
-	insert := []byte(`<base href="` + base + `/">`)
+	body = prefixRootAbsolute(body, base)
+	insert := []byte(`<base href="` + base + `/">` + proxyShim(base))
 	if loc := headTagRe.FindIndex(body); loc != nil {
 		out := make([]byte, 0, len(body)+len(insert))
 		out = append(out, body[:loc[1]]...)
 		out = append(out, insert...)
 		out = append(out, body[loc[1]:]...)
-		body = out
-	} else {
-		body = append(insert, body...)
+		return out
 	}
-	return prefixRootAbsolute(body, base)
+	return append(insert, body...)
+}
+
+// proxyShim 补上静态重写够不着的地方。三类：
+//   1. JS 运行时拼出来的请求地址：fetch / XHR / WebSocket / EventSource / Worker
+//   2. DOM 上运行时赋值的资源地址：img.src、srcset、懒加载 data-src
+//      —— 面板里的图片常用 <img src="/api/proxy?u=外部地址">，不走 fetch，静态文本也可能够不到
+//   3. Service Worker：它会按「站点根」注册并接管，套在中继前缀下只会缓存错内容，
+//      这里直接让它注册失败（应用走自己的失败分支，比白屏或脏缓存好排查）
+// 只改「以 / 开头、不是 //协议相对、也不已在前缀里」的地址，其余原样。
+const proxyShimTemplate = `<script>(function(){
+var G=typeof window!=="undefined"?window:self;
+if(G.__ciShim)return;G.__ciShim=1;
+var B=__BASE__;
+var O=location.origin;
+var W1="ws://"+location.host;
+var W2="wss://"+location.host;
+var ABS=[O,W1,W2,"//"+location.host];
+function f(u){
+  if(typeof u!=="string")return u;
+  // 同源绝对地址：应用爱自己拼 location.origin + "/x" 或 "wss://" + location.host + "/ws"
+  for(var i=0;i<ABS.length;i++){
+    var p=ABS[i];
+    if(u.indexOf(p)===0){
+      var rest=u.slice(p.length);
+      if(rest.charAt(0)!=="/")return u;
+      if(rest===B||rest.indexOf(B+"/")===0)return u;
+      return p+B+rest
+    }
+  }
+  // 站内相对绝对路径
+  if(u.charAt(0)!=="/"||u.charAt(1)==="/")return u;
+  if(u===B||u.indexOf(B+"/")===0)return u;
+  return B+u
+}
+try{
+  var F=G.fetch;
+  if(F)G.fetch=function(i,o){
+    try{
+      if(typeof i==="string")i=f(i);
+      else if(i&&i.url){var r=f(i.url);if(r!==i.url)i=new Request(r,i)}
+    }catch(e){}
+    return F.call(this,i,o)
+  }
+}catch(e){}
+try{
+  var O=XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open=function(m,u){
+    try{if(typeof u==="string")arguments[1]=f(u)}catch(e){}
+    return O.apply(this,arguments)
+  }
+}catch(e){}
+function wrapCtor(name,post){
+  try{
+    var C=G[name];
+    if(!C)return;
+    var N=function(a,b){var s=f(String(a));if(post)s=post(s);return new C(s,b)};
+    N.prototype=C.prototype;
+    G[name]=N
+  }catch(e){}
+}
+wrapCtor("WebSocket",function(u){return u.replace(/^http/i,"ws")});
+wrapCtor("EventSource",function(u){return u});
+wrapCtor("Worker",function(u){return u});
+wrapCtor("SharedWorker",function(u){return u});
+try{
+  if(navigator.serviceWorker&&navigator.serviceWorker.register){
+    navigator.serviceWorker.register=function(){
+      try{console.info("[customIcon] 中继前缀下已跳过 Service Worker 注册（它按站点根路径工作，会把资源缓存错）")}catch(e){}
+      return Promise.reject(new Error("service worker disabled under relay prefix"))
+    }
+  }
+}catch(e){}
+if(typeof document!=="undefined"){
+try{
+  var ATTRS=["src","href","poster","data-src","data-original","data-url","action"];
+  function fixAttr(el,a){
+    var v;try{v=el.getAttribute&&el.getAttribute(a)}catch(e){return}
+    if(v){var nv=f(v);if(nv!==v){try{el.setAttribute(a,nv)}catch(e){}}}
+  }
+  function fixSrcset(el){
+    var v;try{v=el.getAttribute&&el.getAttribute("srcset")}catch(e){return}
+    if(!v||v.indexOf("/")<0)return;
+    var parts=v.split(","),out=[];
+    for(var i=0;i<parts.length;i++){
+      var p=parts[i].replace(/^\s+/,"");
+      var sp=p.indexOf(" "),u=sp<0?p:p.slice(0,sp),d=sp<0?"":p.slice(sp);
+      out.push(f(u)+d)
+    }
+    var nv=out.join(",");
+    if(nv!==v){try{el.setAttribute("srcset",nv)}catch(e){}}
+  }
+  function scanOne(el){
+    if(!el||el.nodeType!==1)return;
+    for(var i=0;i<ATTRS.length;i++)fixAttr(el,ATTRS[i]);
+    fixSrcset(el)
+  }
+  function scan(root){
+    scanOne(root);
+    if(!root.querySelectorAll)return;
+    var l=root.querySelectorAll("[src],[href],[srcset],[poster],[data-src],[data-original],[data-url]");
+    for(var i=0;i<l.length;i++)scanOne(l[i])
+  }
+  try{
+    new MutationObserver(function(ms){
+      for(var i=0;i<ms.length;i++){
+        var m=ms[i];
+        if(m.type==="attributes")scanOne(m.target);
+        else{for(var j=0;j<m.addedNodes.length;j++)scan(m.addedNodes[j])}
+      }
+    }).observe(document.documentElement,{
+      subtree:true,childList:true,attributes:true,
+      attributeFilter:["src","href","srcset","poster","data-src","data-original","data-url"]
+    })
+  }catch(e){}
+  if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",function(){try{scan(document.documentElement)}catch(e){}});
+  else{try{scan(document.documentElement)}catch(e){}}
+}catch(e){}
+document.addEventListener("click",function(e){
+  var a=e.target;
+  while(a&&a.tagName!=="A")a=a.parentNode;
+  if(!a)return;
+  var h=a.getAttribute("href");
+  if(h)a.setAttribute("href",f(h))
+},true);
+}
+})();</script>`
+
+func proxyShim(base string) string {
+	b, _ := json.Marshal(base) // 安全转义成 JSON 字面量
+	return strings.Replace(proxyShimTemplate, "__BASE__", string(b), 1)
 }
 
 func prefixRootAbsolute(body []byte, base string) []byte {

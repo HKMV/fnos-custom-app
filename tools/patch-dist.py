@@ -36,13 +36,12 @@ RULES = [
     (
         "自定义URL 占位符",
         'placeholder:"反向代理或公网访问时，可设置自定义URL"',
-        'placeholder:"FN Connect 中继/外网访问需填 /app/customIcon/?toURL=目标地址 或反代地址"',
+        'placeholder:"自动生成，不用填"',
     ),
     (
         "自定义URL 说明文字",
         "反向代理用户：可设置自定义反向代理地址，在非局域网模式下，将优先使用该地址进行访问。",
-        "FN Connect（中继）或外网访问：必须填网关相对路径 /app/customIcon/?toURL=目标地址，"
-        "或反代/组网可直达的地址，非局域网模式下优先使用该地址。",
+        " 自定义URL 自动生成（/app/customIcon/p/端口+路径），FN Connect 中继与外网访问都走这个地址，不用手填。 ",
     ),
 ]
 

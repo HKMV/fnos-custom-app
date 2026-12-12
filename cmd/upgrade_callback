@@ -1,32 +1,21 @@
 #!/bin/bash
 #
-# 应用升级后：把本应用自定义图标的桌面条目从 upgrading 置回 running。
-# 说明同 install_callback —— appcenter 升级时会把用户创建的图标条目
-# （trim_sac.entry 里 service_name like 'customIcon.%' 的行）打成 upgrading，
-# 不置回 running 桌面就不显示，看起来像「图标全没了」。
+# 应用升级后做的三件事：
+#   1. 把本应用自定义图标的桌面条目从 upgrading 置回 running（否则桌面看起来「图标全没了」）。
+#   2. 数据形态保持应用原本的语义：
+#        访问路径  url / default_url = http://${host}:端口+路径   （端口、路径两栏，编辑表单要吃）
+#        自定义URL full_url          = /app/customIcon/p/端口+路径（固定生成，用户不用手填）
+#        图标名称  title             = 裸名 magpie
+#      v2.4.3/v2.4.5 把代理地址写进了访问路径、标题带上了 " 前缀，这里改回来。
+#   3. 给条目补网关映射 gateway_prefix / gateway_socket（缺才补）。
 #
-# 幂等：没有行、连不上库、psql 不存在都静默跳过，绝不让升级流程失败。
+# 幂等：改对了的行不再匹配；改前建备份表；任何一步失败都静默跳过，绝不让升级流程失败。
 
 APP_NAME="customIcon"
-DB_NAME="trim_sac"
+PREFIX="/app/customIcon"
+SOCK="/var/apps/customIcon/target/customIcon.sock"
+TS="$(date +%Y%m%d_%H%M%S)"
 
-restore_entry_state() {
-    local sql
-    sql="update entry set state='running', update_time=now()
-          where service_name like '${APP_NAME}.%' and state is distinct from 'running'"
-
-    if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d "$DB_NAME" -tAc "select 1" >/dev/null 2>&1; then
-        sudo -n -u postgres psql -d "$DB_NAME" -c "$sql" >/dev/null 2>&1
-        return 0
-    fi
-    if command -v psql >/dev/null 2>&1; then
-        PGHOST=/var/run/postgresql PGUSER=postgres psql -d "$DB_NAME" -c "$sql" >/dev/null 2>&1
-        return 0
-    fi
-    return 0
-}
-
-# 统一取一个可用的 psql 调用方式；成功返回 0，并把结果显示在 stdout
 psql_q() {
     local db="$1" sql="$2"
     if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d "$db" -tAc "select 1" >/dev/null 2>&1; then
@@ -40,55 +29,97 @@ psql_q() {
     return 1
 }
 
-# 把历史遗留的「裸端口」图标地址迁到网关相对路径：
-#   http://${host}:3430/        ->  ://${host}/app/customIcon/p/3430/
-#   http://${host}:7863/panel   ->  ://${host}/app/customIcon/p/7863/panel
-# 原因：FN Connect 只把 5666 上的 /app/customIcon 放出去，裸端口到不了手机，
-# trim-connect 会直接回「暂无权限访问该服务」。迁完由网关在 NAS 本机代转。
-# 幂等：已是相对路径的行不再匹配；迁前建备份表；任何一步失败都静默跳过。
-migrate_port_urls() {
-    local pat rep ts n
-    pat='^https?://[^/:]+:([0-9]+)(/.*)?$'
-    rep='://${host}/app/customIcon/p/\1\2'
-    ts="$(date +%Y%m%d_%H%M%S)"
+restore_entry_state() {
+    psql_q trim_sac "update entry set state='running', update_time=now()
+                      where service_name like '${APP_NAME}.%' and state is distinct from 'running'" >/dev/null 2>&1
+    return 0
+}
 
-    # app_service
-    n="$(psql_q appcenter "select count(*) from app_service
-           where app_id = (select id from app where app_name = '${APP_NAME}')
-             and service_name <> '${APP_NAME}.Application'
-             and url ~ '^https?://[^/:]+:[0-9]+'")"
+fix_app_service() {
+    local w n
+    w="app_id = (select id from app where app_name = '${APP_NAME}') and service_name <> '${APP_NAME}.Application'"
+
+    # 标题前后缀：库里存的是 \"magpie\" 这种形态，清成 magpie
+    n="$(psql_q appcenter "select count(*) from app_service where ${w}
+             and (position('\\' in title) > 0 or position('\"' in title) > 0)")"
     if [ "${n:-0}" != "0" ]; then
-        psql_q appcenter "create table app_service_bak_proxy_${ts} as table app_service" >/dev/null 2>&1
+        psql_q appcenter "create table app_service_bak_title_${TS} as table app_service" >/dev/null 2>&1
         psql_q appcenter "update app_service
-             set url         = regexp_replace(url, '${pat}', '${rep}'),
-                 default_url = regexp_replace(default_url, '${pat}', '${rep}'),
-                 full_url    = regexp_replace(url, '${pat}', '${rep}')
-           where app_id = (select id from app where app_name = '${APP_NAME}')
-             and service_name <> '${APP_NAME}.Application'
-             and url ~ '^https?://[^/:]+:[0-9]+'" >/dev/null 2>&1
+             set title = trim(both '\"' from replace(title, '\\', ''))
+             where ${w} and (position('\\' in title) > 0 or position('\"' in title) > 0)" >/dev/null 2>&1
     fi
 
-    # trim_sac.entry（桌面图标真实落库的地方之一）
-    n="$(psql_q trim_sac "select count(*) from entry
-           where service_name like '${APP_NAME}.%'
-             and service_name <> '${APP_NAME}.Application'
+    # 访问路径被写成代理路径的行：还原成端口形态（端口/路径从 /p/<port><rest> 反解）
+    n="$(psql_q appcenter "select count(*) from app_service where ${w}
+             and url like '://\${host}${PREFIX}/p/%'")"
+    if [ "${n:-0}" != "0" ]; then
+        psql_q appcenter "create table app_service_bak_url_${TS} as table app_service" >/dev/null 2>&1
+        psql_q appcenter "update app_service set
+             url         = 'http://\${host}:' || substring(url from '/p/([0-9]+)')
+                           || coalesce(substring(url from '/p/[0-9]+(.*)\$'), '/'),
+             default_url = 'http://\${host}:' || substring(url from '/p/([0-9]+)')
+                           || coalesce(substring(url from '/p/[0-9]+(.*)\$'), '/')
+             where ${w}
+               and url like '://\${host}${PREFIX}/p/%'
+               and substring(url from '/p/([0-9]+)') is not null" >/dev/null 2>&1
+    fi
+
+    # 自定义URL 固定成生成的中继地址（用户不用手填；填了不一致的也按生成的覆盖）
+    psql_q appcenter "update app_service set
+             full_url = '${PREFIX}/p/' || substring(url from '^https?://[^/:]+:([0-9]+)')
+                        || coalesce(substring(url from '^https?://[^/:]+:[0-9]+(/.*)\$'), '/')
+             where ${w}
+               and \"type\" = 'iframe'
+               and url ~ '^https?://[^/:]+:[0-9]+'
+               and coalesce(full_url,'') is distinct from '${PREFIX}/p/'
+                        || substring(url from '^https?://[^/:]+:([0-9]+)')
+                        || coalesce(substring(url from '^https?://[^/:]+:[0-9]+(/.*)\$'), '/')" >/dev/null 2>&1
+    return 0
+}
+
+fix_entries() {
+    local w n
+    w="service_name like '${APP_NAME}.%' and service_name <> '${APP_NAME}.Application'"
+
+    # 条目上的中继地址，同样固定成生成值（两种 url 形态都吃）
+    psql_q trim_sac "update entry set
+             full_url = '${PREFIX}/p/' || coalesce(url::jsonb ->> 'port', substring(url::jsonb ->> 'path' from '/p/([0-9]+)'))
+                        || (case when url::jsonb ? 'port' then coalesce(url::jsonb ->> 'path','/')
+                                 else coalesce(substring(url::jsonb ->> 'path' from '/p/[0-9]+(.*)\$'), '/') end),
+             update_time = now()
+             where ${w}
+               and coalesce(open_type, 'iframe') = 'iframe'
+               and coalesce(url::jsonb ->> 'port', substring(url::jsonb ->> 'path' from '/p/([0-9]+)')) is not null
+               and coalesce(full_url,'') is distinct from '${PREFIX}/p/'
+                        || coalesce(url::jsonb ->> 'port', substring(url::jsonb ->> 'path' from '/p/([0-9]+)'))
+                        || (case when url::jsonb ? 'port' then coalesce(url::jsonb ->> 'path','/')
+                                 else coalesce(substring(url::jsonb ->> 'path' from '/p/[0-9]+(.*)\$'), '/') end)" >/dev/null 2>&1
+
+    # 访问规则固定成路径形态：手机 App 点图标读的是 entry.url，端口形态会被中继按裸端口拒掉
+    n="$(psql_q trim_sac "select count(*) from entry where ${w}
+             and coalesce(open_type, 'iframe') = 'iframe'
              and url::jsonb ? 'port'")"
     if [ "${n:-0}" != "0" ]; then
-        psql_q trim_sac "create table entry_bak_proxy_${ts} as table entry" >/dev/null 2>&1
-        psql_q trim_sac "update entry
-             set url = json_build_object('path',
-                            '/app/customIcon/p/' || (url::json ->> 'port')
-                            || coalesce(url::json ->> 'path', '/')),
-                 full_url = coalesce(nullif(full_url, ''),
-                            '/app/customIcon/p/' || (url::json ->> 'port')
-                            || coalesce(url::json ->> 'path', '/'))
-           where service_name like '${APP_NAME}.%'
-             and service_name <> '${APP_NAME}.Application'
-             and url::jsonb ? 'port'" >/dev/null 2>&1
+        psql_q trim_sac "create table entry_bak_pathurl_${TS} as table entry" >/dev/null 2>&1
+        psql_q trim_sac "update entry set
+             url = json_build_object('path', '${PREFIX}/p/' || (url::jsonb ->> 'port') || coalesce(url::jsonb ->> 'path','/')),
+             update_time = now()
+             where ${w}
+               and coalesce(open_type, 'iframe') = 'iframe'
+               and url::jsonb ? 'port'" >/dev/null 2>&1
     fi
+
+    # 网关映射（系统路由元数据，不是用户数据；缺才补）
+    psql_q trim_sac "update entry set
+             gateway_prefix = '${PREFIX}',
+             gateway_socket = '${SOCK}',
+             update_time = now()
+             where ${w}
+               and (coalesce(gateway_prefix,'') = '' or coalesce(gateway_socket,'') = '')" >/dev/null 2>&1
     return 0
 }
 
 restore_entry_state
-migrate_port_urls
+fix_app_service
+fix_entries
 exit 0

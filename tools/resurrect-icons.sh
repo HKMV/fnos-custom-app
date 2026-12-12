@@ -50,19 +50,28 @@ echo "rows_now = $(qs appcenter "select count(*) from app_service where app_id =
 echo "== 1. 桌面条目里待补的行（trim_sac.entry，state 已置回 running）"
 echo "$(qs trim_sac "select service_name, title, open_type, icon, url, is_admin, display_order from entry where service_name like '${APP}.%' and service_name <> '${APP}.Application' order by display_order")"
 
-echo "== 2. 生成 INSERT（从 trim_sac.entry 取 service_name/title/icon，url 按网关代理路径拼）"
+echo "== 2. 生成 INSERT（从 trim_sac.entry 取 service_name/title/icon；访问路径=端口形态，自定义URL=生成的中继地址）"
 GEN="$(qs trim_sac "select format(
   'INSERT INTO app_service (app_id, service_name, title, icon, \"type\", url, default_url, is_admin, control, full_url) VALUES (%s, %L, %L, %L, %L, %L, %L, %L, %L, %L);',
   ${APPID},
   service_name,
-  trim(both '\"' from coalesce(title, service_name)),
+  trim(both '\"' from replace(coalesce(title, service_name), '\\', '')),
   replace(icon, '/app-center-static/serviceicon/${APP}/', ''),
   coalesce(open_type,'iframe'),
-  '://\${host}' || (case when url::jsonb ? 'port' then '/app/customIcon/p/' || (url::jsonb->>'port') || coalesce(url::jsonb->>'path','/') else coalesce(url::jsonb->>'path','/') end),
-  '://\${host}' || (case when url::jsonb ? 'port' then '/app/customIcon/p/' || (url::jsonb->>'port') || coalesce(url::jsonb->>'path','/') else coalesce(url::jsonb->>'path','/') end),
+  'http://\${host}:' || (case when url::jsonb ? 'port' then (url::jsonb->>'port')
+                             else substring(url::jsonb->>'path' from '/p/([0-9]+)') end)
+                    || (case when url::jsonb ? 'port' then coalesce(url::jsonb->>'path','/')
+                             else coalesce(substring(url::jsonb->>'path' from '/p/[0-9]+(.*)\$'), '/') end),
+  'http://\${host}:' || (case when url::jsonb ? 'port' then (url::jsonb->>'port')
+                             else substring(url::jsonb->>'path' from '/p/([0-9]+)') end)
+                    || (case when url::jsonb ? 'port' then coalesce(url::jsonb->>'path','/')
+                             else coalesce(substring(url::jsonb->>'path' from '/p/[0-9]+(.*)\$'), '/') end),
   coalesce(is_admin::text, 'true'),
   '${CONTROL}',
-  coalesce(nullif(full_url,''), (case when url::jsonb ? 'port' then '/app/customIcon/p/' || (url::jsonb->>'port') || coalesce(url::jsonb->>'path','/') else coalesce(url::jsonb->>'path','/') end))
+  '/${APP}/p/' || (case when url::jsonb ? 'port' then (url::jsonb->>'port')
+                        else substring(url::jsonb->>'path' from '/p/([0-9]+)') end)
+               || (case when url::jsonb ? 'port' then coalesce(url::jsonb->>'path','/')
+                        else coalesce(substring(url::jsonb->>'path' from '/p/[0-9]+(.*)\$'), '/') end)
 ) from entry where service_name like '${APP}.%'
      and service_name <> '${APP}.Application'
  order by display_order")"

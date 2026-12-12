@@ -4,7 +4,7 @@
 ![Static Badge](https://img.shields.io/badge/AppName-customIcon-purple)
 ![Static Badge](https://img.shields.io/badge/DisplayName-扩展图标管理-purple)
 ![Static Badge](https://img.shields.io/badge/Distributor-MR__XIAOBO-purple)
-![Static Badge](https://img.shields.io/badge/version-2.4.5-green)
+![Static Badge](https://img.shields.io/badge/version-2.4.9-green)
 
 ### **📢 应用简介：**
 ![Logo](app/ui/images/logo.png)
@@ -41,6 +41,40 @@ v2.4.1 起网关按**老入口的世界观**跑 CGI（这是「重定向你太�
 - `-uri-mode` / `CUSTOMICON_URI_MODE` 可选 `legacy`（默认）/ `stripped` / `native`，用于以后换新版 `index.cgi` 时切换口径。
 
 
+v2.4.9 修「每次升级后图标都丢、图片还要重新上传」：
+
+- 两件事叠在一起，行能自愈、图片不能：
+  - `appcenter.app_service` 被 appcenter 按 `ui/config` 对账重建（只留 `customIcon.Application`），用户自建行被删、行 id 每次都变，页面列表查这张表于是「暂无数据」。网关自愈按 `trim_sac.entry` 补回行，所以是「闪一下」。
+  - 图标图片本体由 `index.cgi` 的 `createService`/`updateService` 用 `os.Create` 写在 `<TRIM_APPDEST>/ui/images/<名字>.png`，而 `app_service.icon` / `entry.icon` 只存相对路径 `ui/images/<名字>.png`；升级安装整包覆盖 app 目录 → 文件被删，行补回来也是裂图。**这半自愈救不回来**，之前每次升级都要手动重传图片。
+- 网关新增图片持久化（`gateway/images.go`）：把 `ui/images/*.png`（排除包自带的 `icon_256/icon_64/logo`）快照进 `trim_sac.customicon_image_bak`（`file_name` / `data bytea` / `size`），启动时、每 60 秒、每次写请求后按 md5 对比只写变化的；文件缺失或 0 字节就按快照写回（`0644`，`../` 等可疑文件名直接拒绝）。bytea 走 psql stdin，不顶 `ARG_MAX`。
+- `health` 新增 `images` 段（`dir` / `last_at` / `last_out` / `last_err`），自愈报错时也照样还原图片。
+- `tools/icon-assets.sh`（新）：图片体检 + `--apply` 按快照写回，默认 dry-run。
+- `tools/verify.sh` 新增断言：`health.images.last_err` 为空 / `app_service` 引用的 png 文件都在且非 0 字节 / `customicon_image_bak` 有快照行。
+
+v2.4.7 修「手机 App 点自定义图标仍提示『暂无权限访问该服务』」：
+
+- 真机定位到根因：手机 App 点图标读的是 `trim_sac.entry.url`，不是 `appcenter.app_service`。条目是端口形态 `{"protocol":"http","port":"3430","path":"/"}` 时，中继把它当裸端口处理，直接回「暂无权限」；改成路径形态 `{"path":"/app/customIcon/p/3430/"}` 后立刻正常（同机蜂窝浏览器打开 `/app/customIcon/p/3430/` 拿到的是 magpie 自己的 401，说明中继本来就放行这个子路径）。
+- 两种数据形态各管一段，别混：
+  - `appcenter.app_service`：`url`/`default_url` 保持 `http://${host}:<port><path>`（Web 编辑表单维护的端口+路径），`full_url` = `/app/customIcon/p/<port><path>`（自动生成，表单只读显示），`title` 为裸名。
+  - `trim_sac.entry`：`url` = `{"path":"/app/customIcon/p/<port><path>"}`（桌面与手机 App 读这列，路径形态才走中继），`full_url` 同步，另带 `gateway_prefix`/`gateway_socket`。
+- 网关自愈新增 `healEntryPathURLSQL`：每次自愈把带 `port` 键的条目改成路径形态（幂等），`healEntryProxyURLSQL` 改成两种形态都吃，避免执行顺序依赖。
+- `cmd/upgrade_callback` 去掉「还原成 protocol/port/path」那段（方向反了），改成生成 `full_url` + 把 `entry.url` 改路径形态（改前建 `entry_bak_pathurl_<时间戳>`）。
+- `tools/url-mode.sh`（新）：`path` / `port` 两种形态一键切换，默认 dry-run，`--apply` 建备份并打印回滚；`path` 是生产语义，`port` 只用于对照排查（会打断手机访问）。
+- `tools/relay-what.sh`（新）：蜂窝下点图标报错时的现场取证脚本（网关日志、trim-connect 日志、抓包解析、条目现状、能中继应用的对照、本机自测）。注意中继流量落在 `10.126.126.0/24` 隧道网段，抓 5666 抓不到。
+- `tools/verify.sh` 新增断言：`trim_sac.entry` 的访问规则必须都是 `/app/customIcon/p/...` 路径形态，否则手机 App 会报暂无权限。
+
+v2.4.6 修「访问路径被写成代理路径存不住、自定义URL 要手填、图标名称带引号」：
+
+- v2.4.3/v2.4.5 把中继地址 `/app/customIcon/p/<port>/` 写进了 `url`/`default_url`，而编辑表单要求访问路径以 `/` 或 `http` 开头（内部链接还不能填 http），于是编辑页红字报错、根本存不住。现在 `url`/`default_url` 恢复应用原本的语义 `http://${host}:<port><path>`，端口与路径两栏照旧维护。
+- 中继地址单独存 `full_url`（列表里的「自定义URL」）：固定生成 `/app/customIcon/p/<port><path>`，不用手填；手填了不一致的也按生成值覆盖。网关在启动时、每 60 秒、以及每次写请求（POST/PUT/PATCH；DELETE 不动，免得把删掉的图标又补回来）之后重算。
+- 图标名称的 `"` / `\` 前后缀：`trim_sac.entry.title` 是平台 JSON 字符串形态 `"magpie"`，v2.4.5 自愈原样抄进 `app_service.title`，列表就显示成 `\"magpie\"`。现在抄的时候剥掉，并把已经抄脏的行清干净。
+- `trim_sac.entry.url` 恢复 `{"protocol","port","path"}` 原形态；`gateway_prefix`/`gateway_socket` 只作为系统路由元数据补，不占编辑表单的字段。
+- SPA（`dist/index.html`）的图标表单：打开编辑时把 `http://${host}:3430/`（或旧的 `://${host}/app/customIcon/p/3430/`）反解成 端口 3430 + 路径 `/`；「自定义URL」改成只读并直接显示生成值。
+- `tools/fix-url-shape.sh`（新）：把已经改坏的数据就地修回来，默认 dry-run，`--apply` 才写库，写前建 `*_bak_fixurl_<时间戳>` 备份表并打印回滚语句。
+- `tools/proxy-migrate.sh` 废弃，转发到 `fix-url-shape.sh`（方向反了：不再把访问路径改成代理路径）。
+- `tools/resurrect-icons.sh` 写入的 `url` 改回端口形态、`full_url` 用生成值、`title` 去前后缀。
+- `tools/verify.sh` §4 的断言换成：访问路径能解析出端口 / 自定义URL 等于生成值 / 图标名称没有 `"` 和 `\` 前后缀 / `app_service` 与 `trim_sac.entry` 行数一致 / 条目都带网关映射。
+
 v2.4.5 修「升级/重装后图标又全没了、App 里也看不到」：
 
 - 现象与 v2.4.2 同一机制，但这次查清了证据：升级时 appcenter 按 `ui/config` 重建 `appcenter.app_service`，只保留声明过的 `customIcon.Application`（实测该行 id 从 201 变 206），用户自建的图标行被删；页面列表查的就是这张表，于是「暂无数据」，而图标本体仍在 `trim_sac.entry`。
@@ -76,6 +110,60 @@ v2.4.2 修「装完包之后之前创建的图标全没了」：
 | `app/dist/index.html` | SPA `<base>` 与 Vue Router base 改为 `/app/customIcon/`（用 `tools/patch-dist.py` 定点替换，可重复对账） |
 | `sql/normalize_app_service.sql` | 把库里带主机名的老绝对地址改写成相对路径 |
 | `cmd/install_callback`、`cmd/upgrade_callback` | 安装/升级后把 `trim_sac.entry` 里本应用条目的 `state` 从 `upgrading` 置回 `running` |
+
+### **🎨 界面优化层（`overlay/`）**
+
+`app/dist/index.html` 是上游构建产物、没有前端源码，所以界面改动以「覆盖层」形式随包分发，`index.cgi` 从磁盘读 `dist/index.html`，改完不需要重编译 Go 产物。
+
+| 位置 | 内容 |
+| --- | --- |
+| `overlay/ui.css` | 设计 token、列表页/表单页外观、≤900px 表格转卡片列表、≤380px 属性行改单列、深色模式 |
+| `overlay/ui.js` | 从表头给每个单元格写 `data-label`（卡片里的字段名）、标记空单元格、注入一行页脚、每行补「打开」入口 |
+| `tools/inject-ui.py` | 把上面两个文件注入 `app/dist/index.html`，幂等（整块替换），默认 dry-run |
+
+约束：只加样式和结构标注，不删改 DOM 与业务逻辑，功能零回归。原来的版权+致谢大块已收起，页脚只留一行来源。`overlay/` 只是源文件，不进安装包。
+
+#### **直接打开应用（内网 / 外网两种地址）**
+
+列表每一行（窄屏是每张卡片）前面多一个「打开」，点了在新标签页打开对应应用。地址按当前访问方式自动切换，页脚会显示 `内网直连` / `外网中继`：
+
+| 当前访问方式 | 判定 | 打开的地址 |
+| --- | --- | --- |
+| 内网直连 | `location.hostname` 是 `10.` / `172.16-31.` / `192.168.` / `127.` / `*.local` | `<当前协议>//<当前主机>:<端口号><访问路径>`，直连端口，少走一层网关 |
+| 外网中继 | 其余（`*.fnos.net` 等域名） | `<当前站点>/app/customIcon/p/<端口号><访问路径>`，即 FN Connect 中继路径 |
+| 外部链接 | `url` 是完整 URL 且解析不出端口 | 原样打开，不做改写 |
+
+判定只看浏览器地址栏，不额外发请求。表格里只渲染了解析后的端口和路径，外部链接的原始 URL 拿不到，所以 `ui.js` 会额外读一次列表接口（同源、5 秒缓存），按图标名称建索引取真实 `url`；接口失败才退回读表格文本，且只认数字端口。地址拼不出来（无端口、无自定义URL）时按钮置灰。
+
+拼出来的地址长这样（以端口 8080、路径 `/` 为例，完整地址也写在按钮的 title 上）：
+
+| 从哪访问管理页 | 点「打开」跳到 |
+| --- | --- |
+| `http://192.168.10.10/app/customIcon/` | `http://192.168.10.10:8080/` |
+| `https://abc123.fnos.net/app/customIcon/`（FN Connect） | `https://abc123.fnos.net/app/customIcon/p/8080/` |
+| `https://nas.example.com/app/customIcon/`（反代域名） | `https://nas.example.com/app/customIcon/p/8080/` |
+
+中继地址 = 当前站点的 origin 加上存下来的 `full_url`（`/app/customIcon/p/<端口><路径>`），所以 443 默认端口下不会多出端口号，换成 https 也不会串成 http。
+
+点开真的能打开吗？`tools/verify-open.mjs` 会自己起一个 8080 的假应用，用真实点击验证四种情况（内网直连、外网中继、外部链接、无地址置灰），并检查新标签页里确实加载出了应用页面：
+
+```bash
+python tools/preview-mock.py 18080
+PUPPETEER_HOME=~/.cache/preview-tools node tools/verify-open.mjs
+```
+
+改界面流程：
+
+```bash
+# 1. 本地预览（mock 接口，不用装到 NAS）
+python tools/preview-mock.py 18080     # http://127.0.0.1:18080/app/customIcon/
+
+# 2. 改完 overlay/*.{css,js} 后重新注入
+python tools/inject-ui.py --write
+
+# 3. 多视口自检：无横向溢出 / 卡片化 / 页脚 / 空态 / 深色 / 打开地址
+PUPPETEER_HOME=~/.cache/preview-tools node tools/verify-ui.mjs
+```
 
 构建与验证（详见 `tools/verify.sh`）：
 

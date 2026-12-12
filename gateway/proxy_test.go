@@ -101,25 +101,56 @@ func TestRewriteOneCookie(t *testing.T) {
 
 func TestRewriteLocation(t *testing.T) {
 	base := "/app/customIcon/p/3430"
+	port := 3430
+	myHost := "nas.example.fnos.net:443"
+
 	h := http.Header{}
 	h.Set("Location", "/login?next=%2F")
-	rewriteLocation(h, base)
+	rewriteLocation(h, base, port, myHost)
 	if got := h.Get("Location"); got != base+"/login?next=%2F" {
 		t.Fatalf("根路径跳转没补前缀：%s", got)
 	}
 
 	h = http.Header{}
 	h.Set("Location", base+"/login")
-	rewriteLocation(h, base)
+	rewriteLocation(h, base, port, myHost)
 	if got := h.Get("Location"); got != base+"/login" {
 		t.Fatalf("已带前缀的跳转被改坏了：%s", got)
 	}
 
 	h = http.Header{}
 	h.Set("Location", "//cdn.example.com/x")
-	rewriteLocation(h, base)
+	rewriteLocation(h, base, port, myHost)
 	if got := h.Get("Location"); got != "//cdn.example.com/x" {
 		t.Fatalf("协议相对地址不该动：%s", got)
+	}
+
+	// 上游用绝对地址跳自己的端口：这是很多面板登录后的第一步，必须改成前缀形态，
+	// 否则浏览器直接去访问 内网IP:端口（外网根本到不了）。
+	for _, in := range []string{
+		"http://127.0.0.1:3430/login?x=1",
+		"http://localhost:3430/login?x=1",
+		"http://nas.example.fnos.net:3430/login?x=1",
+	} {
+		h = http.Header{}
+		h.Set("Location", in)
+		rewriteLocation(h, base, port, myHost)
+		if got := h.Get("Location"); got != base+"/login?x=1" {
+			t.Fatalf("%q 应改写成 %s/login?x=1，得到 %q", in, base, got)
+		}
+	}
+
+	// 指向别的 host / 别的端口：不能动，否则会把第三方跳转搞坏
+	for _, in := range []string{
+		"https://accounts.example.com/oauth",
+		"http://127.0.0.1:9999/other",
+	} {
+		h = http.Header{}
+		h.Set("Location", in)
+		rewriteLocation(h, base, port, myHost)
+		if got := h.Get("Location"); got != in {
+			t.Fatalf("%q 不该被改写，得到 %q", in, got)
+		}
 	}
 }
 
@@ -192,5 +223,95 @@ func TestServeProxyRejectsBadPort(t *testing.T) {
 	g.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/customIcon/p/abc/", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("期望 400，得到 %d", rec.Code)
+	}
+}
+
+// 关键回归：上游绝不能收到 br/zstd 这类我们解不开的编码协商。
+// 一旦上游按 br 压缩，字节级路径重写就跑在压缩流上，前端资源和接口全部 404。
+func TestServeProxyNeverNegotiatesBrotli(t *testing.T) {
+	var gotAE string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAE = r.Header.Get("Accept-Encoding")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<html><head></head><body>ok</body></html>`)
+	}))
+	defer up.Close()
+
+	port := up.Listener.Addr().(*net.TCPAddr).Port
+	g := &gateway{cfg: config{Prefix: "/app/customIcon"}}
+	base := "/app/customIcon/p/" + strconv.Itoa(port)
+
+	req := httptest.NewRequest(http.MethodGet, base+"/", nil)
+	req.Header.Set("Accept-Encoding", "gzip, deflate, br, zstd")
+	rec := httptest.NewRecorder()
+	g.ServeHTTP(rec, req)
+
+	low := strings.ToLower(gotAE)
+	if strings.Contains(low, "br") || strings.Contains(low, "zstd") || strings.Contains(low, "compress") {
+		t.Fatalf("上游收到了我们解不开的编码协商：%q", gotAE)
+	}
+	if gotAE != "" && gotAE != "gzip" {
+		t.Fatalf("上游 Accept-Encoding 期望为空或 gzip，得到 %q", gotAE)
+	}
+}
+
+// 静态重写要覆盖 JS 里运行时用到的绝对路径写法：单引号、双引号、反引号。
+// （动态拼出来的由注入的 shim 兜，这里只验静态能改到的部分。）
+func TestRewriteHTMLCoversScriptAndCssUrls(t *testing.T) {
+	base := "/app/customIcon/p/3430"
+	body := `<html><head><link rel="stylesheet" href="/x.css"></head><body>` +
+		"<script>fetch('/api/a');fetch(\"/api/b\");fetch(`/api/c`);</script>" +
+		`<img src=/raw.png></body></html>`
+	out := string(rewriteHTML([]byte(body), base))
+
+	for _, want := range []string{
+		`href="` + base + `/x.css"`,
+		`fetch('` + base + `/api/a')`,
+		`fetch("` + base + `/api/b")`,
+		"fetch(`" + base + "/api/c`)",
+		`src=` + base + `/raw.png`,
+		`<base href="` + base + `/">`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("HTML 重写漏了 %q\n实际：%s", want, out)
+		}
+	}
+
+	// 注入的 base/shim 不能被再套一层前缀
+	if strings.Contains(out, base+"/"+strings.TrimPrefix(base, "/")) {
+		t.Fatalf("注入内容被二次加了前缀：%s", out)
+	}
+	// 运行期 shim 必须在，且带上当前前缀（fetch 用 G 而不是 window，worker 里也要生效）
+	if !strings.Contains(out, "G.fetch=function") || !strings.Contains(out, `var B="`+base+`"`) {
+		t.Fatalf("运行期 shim 没注入或前缀不对：%s", out)
+	}
+	// 协议相对地址不能碰
+	if got := string(prefixRootAbsolute([]byte(`<img src="//cdn.example.com/a.png">`), base)); !strings.Contains(got, `"//cdn.example.com/a.png"`) {
+		t.Fatalf("协议相对地址被改坏了：%s", got)
+	}
+}
+
+// CSS 里的 url(/x) 也要重写：老代码只重写 text/html，样式表里引用的资源全 404。
+func TestServeProxyRewritesCSS(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		_, _ = io.WriteString(w, `body{background:url(/img/bg.png)}@import "/base.css";`)
+	}))
+	defer up.Close()
+
+	port := up.Listener.Addr().(*net.TCPAddr).Port
+	g := &gateway{cfg: config{Prefix: "/app/customIcon"}}
+	base := "/app/customIcon/p/" + strconv.Itoa(port)
+
+	rec := httptest.NewRecorder()
+	g.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"/a.css", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("期望 200，得到 %d", rec.Code)
+	}
+	got := rec.Body.String()
+	for _, want := range []string{`url(` + base + `/img/bg.png)`, `"` + base + `/base.css"`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("CSS 没重写到 %q\n实际：%s", want, got)
+		}
 	}
 }

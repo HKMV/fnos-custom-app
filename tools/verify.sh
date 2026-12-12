@@ -8,6 +8,10 @@
 
 APP=customIcon
 PREFIX="/app/customIcon"
+IMGTABLE="customicon_image_bak"
+# 脚本自己所在的目录：修数据用的那几个脚本跟 verify.sh 放一起
+TOOLS="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+[ -n "${TOOLS:-}" ] || TOOLS="."
 
 pass=0
 fail=0
@@ -81,9 +85,9 @@ self_redirects=$(echo "$health" | sed -n 's/.*"self_redirects": \([0-9]*\).*/\1/
     info "health: workdir=$(echo "$health" | sed -n 's/.*"workdir": "\([^"]*\)".*/\1/p')"
     info "health: dist_file=$(echo "$health" | sed -n 's/.*"dist_file": "\([^"]*\)".*/\1/p')"
 
-    echo "$health" | grep -q '"version": "2.4.5-gateway"' \
-        && ok "网关是 2.4.5（自愈 app_service + 裸端口反向代理版）" \
-        || bad "网关版本不是 2.4.5-gateway，可能装的是旧包"
+    echo "$health" | grep -q '"version": "2.4.9-gateway"' \
+        && ok "网关是 2.4.9（图标图片快照 + 按快照还原版）" \
+        || bad "网关版本不是 2.4.9-gateway，可能装的是旧包"
     if echo "$health" | grep -q '"heal"'; then
         if echo "$health" | grep -qE '"runs": [1-9]'; then
             ok "health: 自愈已跑过（$(echo "$health" | sed -n 's/.*"last_out": "\([^"]*\)".*/\1/p')）"
@@ -91,11 +95,19 @@ self_redirects=$(echo "$health" | sed -n 's/.*"self_redirects": \([0-9]*\).*/\1/
             bad "health: 自愈一次都没跑过（CUSTOMICON_HEAL 被关了？或 psql 不可用）"
         fi
     else
-        bad "health: 没有 heal 段，网关不是 2.4.5"
+        bad "health: 没有 heal 段，网关不是 2.4.9"
     fi
     echo "$health" | grep -q '"uri_mode": "legacy"' \
         && ok "health: uri_mode=legacy（交 CGI 的 REQUEST_URI 带 index.cgi 前缀）" \
         || bad "health: uri_mode 不是 legacy —— 会退回这次修掉的自重定向循环"
+    # 图标图片的持久化：升级会整包覆盖 app 目录，图片靠库里的快照还原
+    if echo "$health" | tr -d '\n ' | grep -q '"images":{[^}]*"last_err":""'; then
+        ok "health: 图标图片快照/还原没报错（images.last_err 为空）"
+    else
+        bad "health: 图片快照/还原报错 —— 升级后图标图会丢（看 app.log 的「图标快照/还原失败」）"
+        info "$(echo "$health" | tr -d '\n' | cut -c1-600)"
+    fi
+    info "health: images.dir=$(echo "$health" | sed -n 's/.*"dir": "\([^"]*\)".*/\1/p')"
     echo "$health" | grep -q "\"workdir\": \"${APPDEST}/ui\"" \
         && ok "health: workdir 是 index.cgi 所在目录（../dist 才对）" \
         || info "health: workdir 不是 ${APPDEST}/ui，看上面 dist_file 是否指向 ${APPDEST}/dist/index.html"
@@ -173,24 +185,53 @@ if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d appcenter -tAc
     if [ "$rows" = "0" ]; then
         ok "没有残留的 http(s):// 老前缀绝对地址"
     else
-        bad "还有 ${rows} 行是绝对地址，跑一键修正： bash ${PKGVAR}/../cmd/main fix"
+        bad "还有 ${rows} 行是绝对地址，跑一键修正： bash ${APPDEST}/cmd/main fix"
         sudo -u postgres psql -d appcenter -c \
           "select id, service_name, url, full_url from app_service where url ~ 'customIcon/index\.cgi' limit 10"
     fi
     total="$(sudo -u postgres psql -d appcenter -tAc "select count(*) from app_service")"
-    mine="$(sudo -u postgres psql -d appcenter -tAc "select count(*) from app_service where url like '/app/customIcon%'")"
-    info "app_service 共 ${total} 行，其中 url 以 /app/customIcon 开头 ${mine} 行"
+    mine="$(sudo -u postgres psql -d appcenter -tAc "select count(*) from app_service where full_url like '/app/customIcon/%'")"
+    info "app_service 共 ${total} 行，其中自定义URL 带 /app/customIcon/p/ 前缀 ${mine} 行"
 
-    # 裸端口是中继到不了的根因：trim-connect 只放行 /app/<name>，不放行 :3430 这类
-    bare="$(sudo -u postgres psql -d appcenter -tAc \
-      "select count(*) from app_service where app_id = (select id from app where app_name = '${APP}') and service_name <> '${APP}.Application' and url ~ '^https?://[^/:]+:[0-9]+'")"
-    if [ "$bare" = "0" ]; then
-        ok "本应用没有裸端口地址（都已迁到 /app/customIcon/p/<port>/）"
+    # 访问路径要保持应用原本的语义：http://${host}:端口+路径（端口、路径两栏，表单要能吃）。
+    # 中继地址固定生成在「自定义URL」full_url 里：/app/customIcon/p/<port><rest>。
+    noport="$(sudo -u postgres psql -d appcenter -tAc \
+      "select count(*) from app_service where app_id = (select id from app where app_name = '${APP}') and service_name <> '${APP}.Application' and substring(url from '^https?://[^/:]+:([0-9]+)') is null" | tr -d '[:space:]')"
+    if [ "${noport:-x}" = "0" ]; then
+        ok "访问路径都是端口形态（http://\${host}:端口+路径），编辑表单能直接保存"
     else
-        bad "还有 ${bare} 行是裸端口，蜂窝下点这些图标会报「暂无权限访问该服务」"
-        info "修：bash ${APPDEST}/../tools/proxy-migrate.sh --apply   （或升级重装，回调会自动迁）"
+        bad "${noport} 行的访问路径解析不出端口（是不是被写成了 /app/customIcon/p/... 这种代理路径？）"
+        info "修：bash ${TOOLS}/fix-url-shape.sh --apply"
         sudo -u postgres psql -d appcenter -c \
-          "select service_name, url from app_service where app_id = (select id from app where app_name = '${APP}') and url ~ '^https?://[^/:]+:[0-9]+'"
+          "select service_name, title, url from app_service where app_id = (select id from app where app_name = '${APP}') and service_name <> '${APP}.Application' and substring(url from '^https?://[^/:]+:([0-9]+)') is null"
+    fi
+
+    mismatch="$(sudo -u postgres psql -d appcenter -tAc \
+      "select count(*) from app_service
+        where app_id = (select id from app where app_name = '${APP}')
+          and service_name <> '${APP}.Application'
+          and url ~ '^https?://[^/:]+:[0-9]+'
+          and coalesce(full_url,'') is distinct from
+              '/app/customIcon/p/' || substring(url from '^https?://[^/:]+:([0-9]+)')
+              || coalesce(substring(url from '^https?://[^/:]+:[0-9]+(/.*)$'), '/')" | tr -d '[:space:]')"
+    if [ "${mismatch:-x}" = "0" ]; then
+        ok "自定义URL 都是生成的中继地址（/app/customIcon/p/<port><路径>，不用手填）"
+    else
+        bad "${mismatch} 行的自定义URL 不是生成值 —— 蜂窝下这些图标没有可用的中继地址"
+        info "修：bash ${TOOLS}/fix-url-shape.sh --apply（网关自愈也会在 60 秒内补上）"
+        sudo -u postgres psql -d appcenter -c \
+          "select service_name, url, coalesce(full_url,'') as full_url from app_service where app_id = (select id from app where app_name = '${APP}') and service_name <> '${APP}.Application'"
+    fi
+
+    badtitle="$(sudo -u postgres psql -d appcenter -tAc \
+      "select count(*) from app_service where app_id = (select id from app where app_name = '${APP}') and service_name <> '${APP}.Application' and (position('\\' in title) > 0 or position('\"' in title) > 0)" | tr -d '[:space:]')"
+    if [ "${badtitle:-x}" = "0" ]; then
+        ok "图标名称没有 \" / \\ 前后缀"
+    else
+        bad "${badtitle} 行的图标名称还带 \" 或 \\ 前后缀（列表里会显示成 \\\"magpie\\\"）"
+        info "修：bash ${TOOLS}/fix-url-shape.sh --apply"
+        sudo -u postgres psql -d appcenter -c \
+          "select service_name, title from app_service where app_id = (select id from app where app_name = '${APP}') and service_name <> '${APP}.Application'"
     fi
 
     # appcenter 升级时会按 ui/config 重建 app_service，用户自建的图标行会被清掉，
@@ -203,7 +244,7 @@ if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d appcenter -tAc
         ok "app_service 与 trim_sac.entry 的图标行数一致（${svc_n} = ${ent_n}）"
     else
         bad "app_service 只有 ${svc_n} 行、trim_sac.entry 有 ${ent_n} 行 —— 页面列表会「暂无数据」（数据没丢，是 appcenter 重建表时清的）"
-        info "修：bash ${APPDEST}/../tools/resurrect-icons.sh --apply；装了 2.4.5+ 后网关会自愈，等 60 秒或重启应用即可"
+        info "修：bash ${TOOLS}/resurrect-icons.sh --apply；装了 2.4.5+ 后网关会自愈，等 60 秒或重启应用即可"
     fi
 
     nomap="$(sudo -u postgres psql -d trim_sac -tAc \
@@ -212,7 +253,67 @@ if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d appcenter -tAc
         ok "路径型条目都带网关映射（gateway_prefix/gateway_socket）"
     else
         bad "${nomap} 行缺 gateway_prefix/gateway_socket —— 路径型 url 没有网关映射，桌面和 App 都解析不出来"
-        info "修：bash ${APPDEST}/../tools/resurrect-icons.sh --apply（会一并补映射）"
+        info "修：bash ${TOOLS}/resurrect-icons.sh --apply（会一并补映射）"
+    fi
+
+    # 手机 App 点图标读的是 trim_sac.entry.url：必须是中继路径形态。
+    # 端口形态（带 port 键）会被中继按裸端口处理，直接回「暂无权限访问该服务」。
+    badpath="$(sudo -u postgres psql -d trim_sac -tAc \
+      "select count(*) from entry where service_name like '${APP}.%' and service_name <> '${APP}.Application' and coalesce(open_type,'iframe') = 'iframe' and (url::jsonb ? 'port' or coalesce(url::jsonb ->> 'path','') not like '/app/customIcon/p/%')" | tr -d '[:space:]')"
+    if [ "${badpath:-x}" = "0" ]; then
+        ok "桌面/App 条目的访问规则都是路径形态（/app/customIcon/p/<port><路径>）"
+    else
+        bad "${badpath} 条 entry 的 url 还是端口形态（或不是 /app/customIcon/p/ 开头）—— 手机 App 点图标会报「暂无权限访问该服务」"
+        info "修：bash ${TOOLS}/url-mode.sh path --apply（网关自愈 60 秒内也会改）"
+        sudo -u postgres psql -d trim_sac -c \
+          "select service_name, url::text from entry where service_name like '${APP}.%' and service_name <> '${APP}.Application'"
+    fi
+
+    # 图标图片本体：index.cgi 把上传的 png 写在 ui/images/ 下，app_service.icon 只存相对路径。
+    # 升级安装整包覆盖 app 目录 → 行能自愈补回、图片补不回来，这就是「每次更新图标都丢失」。
+    # 2.4.9+ 网关把图片字节快照进 trim_sac.customicon_image_bak，文件没了按快照写回。
+    bak_rows="$(sudo -u postgres psql -d trim_sac -tAc "select count(*) from ${IMGTABLE}" 2>/dev/null | tr -d '[:space:]')"
+    refs="$(sudo -u postgres psql -d appcenter -tAc \
+      "select distinct icon from app_service where app_id = (select id from app where app_name = '${APP}') and service_name <> '${APP}.Application' and coalesce(icon,'') like 'ui/images/%' and icon not like '%{0}%'")"
+    miss=""
+    miss_bak=""
+    miss_nobak=""
+    for rel in $refs; do
+        [ -s "${APPDEST}/${rel}" ] && continue
+        miss="${miss} ${rel}"
+        name="$(basename "$rel")"
+        n="$(sudo -u postgres psql -d trim_sac -tAc \
+              "select count(*) from ${IMGTABLE} where file_name = '${name}'" 2>/dev/null | tr -d '[:space:]')"
+        if [ "${n:-0}" = "0" ]; then
+            miss_nobak="${miss_nobak} $(basename "$rel")"
+        else
+            miss_bak="${miss_bak} $(basename "$rel")"
+        fi
+    done
+    if [ -n "${refs}" ] && [ -z "${miss}" ]; then
+        ok "app_service 引用的图标图片文件都在（非 0 字节，$(echo "$refs" | wc -l | tr -d '[:space:]') 张）"
+    elif [ -z "${refs}" ]; then
+        info "还没有配图的自定义图标，跳过图片断言"
+    else
+        bad "这些图标图片缺失或 0 字节：${miss} —— 列表裂图、桌面图标变默认图（升级覆盖掉了）"
+        if [ -n "${miss_bak}" ]; then
+            info "有快照、能自动写回：${miss_bak} → bash ${TOOLS}/icon-assets.sh --apply（或等网关 60 秒）"
+        fi
+        if [ -n "${miss_nobak}" ]; then
+            info "库里没有快照（丢在 2.4.9 装之前），只能重新上传：${miss_nobak}"
+            info "   页面上编辑这几条 → 重新选图 → 保存；保存后网关会立刻把图快照进库"
+        fi
+    fi
+    if [ -z "${refs}" ]; then
+        :
+    elif [ -n "${bak_rows}" ] && [ "${bak_rows:-0}" != "0" ]; then
+        ok "图标图片已快照进库（${IMGTABLE} ${bak_rows} 行，升级后自动还原）"
+        if [ "${bak_rows}" != "$(echo "$refs" | wc -l | tr -d '[:space:]')" ]; then
+            info "快照行数（${bak_rows}）少于图标数 —— 少的那几张是装 2.4.9 之前就已经丢的，重传后会补齐"
+        fi
+    else
+        bad "图片快照表 ${IMGTABLE} 没有行 —— 下次升级还是会丢图"
+        info "修：去应用中心把「扩展图标管理」重启一次（启动就会快照），或 bash ${TOOLS}/icon-assets.sh 看现状"
     fi
 else
     info "跳过：当前用户无法免密连 appcenter 库"
