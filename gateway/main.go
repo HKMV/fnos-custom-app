@@ -43,7 +43,7 @@ func appVersion() string {
 }
 
 const (
-	version = "2.7.10-gateway"
+	version = "2.7.11-gateway"
 
 	// legacyPrefix 是历史入口前缀（trim_http_cgi 托管），需要从任何响应里抹掉。
 	legacyPrefix = "/cgi/ThirdParty/customIcon/index.cgi"
