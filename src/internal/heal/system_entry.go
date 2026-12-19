@@ -178,6 +178,10 @@ func (h *Healer) UninstallEntry(serviceName string) (string, error) {
 	if strings.HasSuffix(strings.TrimSpace(out), "DELETE 0") {
 		return "", nil
 	}
+	// 记墓碑：这条是用户主动摘掉的，别让图标仓下一次合并写把它补回 entry
+	if h.store != nil {
+		h.store.MarkEntryRemoved(name)
+	}
 	return "已从系统图标移除: " + name, nil
 }
 
@@ -206,6 +210,10 @@ func (h *Healer) ApplyInstall(wr InstallRequest) {
 	var err error
 	if wr.Install {
 		res, err = h.InstallEntry(wr)
+		if err == nil && h.store != nil {
+			// 用户又打开了「显示在 NAS 桌面」：解除墓碑，entry 行才能进仓
+			h.store.Revive(wr.Name)
+		}
 	} else {
 		res, err = h.UninstallEntry(wr.Name)
 	}

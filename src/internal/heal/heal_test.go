@@ -208,11 +208,12 @@ func TestHealEntryTitleSQL(t *testing.T) {
 			t.Fatalf("缺少 %q：%s", want, q)
 		}
 	}
-	// 写入路径同样要带 JSON 引号
-	if got := store.EntryTitleSQL("magpie"); got != `to_json('magpie')::text` {
+	// 写入路径同样要带 JSON 引号；字面量必须 ::text（to_json 是 anyelement 多态，
+	// 裸字面量在真库上报 could not determine polymorphic type because input has type unknown）
+	if got := store.EntryTitleSQL("magpie"); got != `to_json('magpie'::text)::text` {
 		t.Fatalf("entryTitleSQL = %s", got)
 	}
-	if got := store.EntryTitleSQL("a'b"); got != `to_json('a''b')::text` {
+	if got := store.EntryTitleSQL("a'b"); got != `to_json('a''b'::text)::text` {
 		t.Fatalf("entryTitleSQL 转义 = %s", got)
 	}
 }

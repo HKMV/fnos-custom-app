@@ -125,8 +125,12 @@ func (s *Store) EntryInsertRowsSQL(rows []map[string]string) (string, error) {
 // EntryTitleSQL 把标题写成 trim_sac.entry.title 要的形态：JSON 字符串字面量（"名称"）。
 // fnOS 自己写的 docker 条目就是 `"uzn-host:666"`（带引号），sac 的 getEntryList 会
 // json.Unmarshal 这一列；写裸文本会让整个桌面列表接口报 invalid character 'm'。
+//
+// 字面量必须显式 ::text：to_json() 的入参是 anyelement（多态），
+// 直接 to_json('magpie') 在真库上报
+// 「could not determine polymorphic type because input has type unknown」。
 func EntryTitleSQL(s string) string {
-	return "to_json(" + db.SQLLit(s) + ")::text"
+	return "to_json(" + db.SQLLit(s) + "::text)::text"
 }
 
 // entryColInfo 是 information_schema 里我们关心的那几项。

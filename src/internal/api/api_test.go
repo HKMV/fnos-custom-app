@@ -357,12 +357,12 @@ func TestFirstLine(t *testing.T) {
 }
 
 func TestValidateName(t *testing.T) {
-	for _, ok := range []string{"demo", "my_app", "App2"} {
+	for _, ok := range []string{"demo", "my_app", "App2", "clash-party", "a-b_c"} {
 		if err := validateName(ok); err != nil {
 			t.Fatalf("%q 应通过: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "a-b", "中文", "a b", strings.Repeat("x", 65)} {
+	for _, bad := range []string{"", "a.b", "中文", "a b", "a/b", strings.Repeat("x", 65)} {
 		if err := validateName(bad); err == nil {
 			t.Fatalf("%q 应被拒绝", bad)
 		}

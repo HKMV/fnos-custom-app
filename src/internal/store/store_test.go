@@ -3,6 +3,8 @@ package store
 import (
 	"strings"
 	"testing"
+
+	"github.com/HKMV/fnos-custom-app/internal/config"
 )
 
 func TestInsertSQL(t *testing.T) {
@@ -70,20 +72,89 @@ func TestMergeSnapshotReplaceShrinks(t *testing.T) {
 	old := &Snapshot{Rows: []map[string]any{
 		{"service_name": "customIcon.a"}, {"service_name": "customIcon.b"},
 	}}
-	rows, _ := mergeSnapshot(old, []map[string]any{{"service_name": "customIcon.a"}}, nil, true)
+	rows, _ := mergeSnapshot(old, []map[string]any{{"service_name": "customIcon.a"}}, nil, true, true, nil, nil)
 	if len(rows) != 1 {
 		t.Fatalf("替换模式应只剩 1 行，实际 %d", len(rows))
 	}
 	// 合并模式则保留旧行
-	rows, _ = mergeSnapshot(old, []map[string]any{{"service_name": "customIcon.a"}}, nil, false)
+	rows, _ = mergeSnapshot(old, []map[string]any{{"service_name": "customIcon.a"}}, nil, false, true, nil, nil)
 	if len(rows) != 2 {
 		t.Fatalf("合并模式应保留 2 行，实际 %d", len(rows))
 	}
-	// entry 这次没读到（nil）时沿用旧的那份
+	// entry 这次没读到（entsOK=false）时沿用旧的那份
 	old.Entries = []map[string]any{{"service_name": "customIcon.a"}}
-	_, ents := mergeSnapshot(old, nil, nil, false)
+	_, ents := mergeSnapshot(old, nil, nil, false, false, nil, nil)
 	if len(ents) != 1 {
 		t.Fatalf("entry 读不到时应沿用旧仓，实际 %d", len(ents))
+	}
+	// 读到了、就是空的（升级时 fnOS 把 entry 清空）：仓里的 entry 仍沿用旧的，等自愈补回
+	_, ents = mergeSnapshot(old, nil, nil, false, true, nil, nil)
+	if len(ents) != 1 {
+		t.Fatalf("entry 为空时应沿用旧仓（升级场景），实际 %d", len(ents))
+	}
+	// 但被墓碑挡掉的那条（用户主动摘的）不能跟着沿用
+	_, ents = mergeSnapshot(old, nil, nil, false, true, nil, map[string]bool{"customIcon.a": true})
+	if len(ents) != 0 {
+		t.Fatalf("墓碑里的 entry 不该沿用，实际 %d", len(ents))
+	}
+}
+
+// 墓碑：删掉的图标不许被旧仓/合并写复活；重新建同名（Revive）后又能进仓。
+
+func TestTombstoneBlocksResurrect(t *testing.T) {
+	old := &Snapshot{
+		Rows:    []map[string]any{{"service_name": "customIcon.a"}, {"service_name": "customIcon.b"}},
+		Entries: []map[string]any{{"service_name": "customIcon.a"}, {"service_name": "customIcon.b"}},
+	}
+	deadSvc := map[string]bool{"customIcon.a": true}
+	deadEnt := map[string]bool{"customIcon.a": true}
+
+	// 合并写：库里只剩 b（a 已删），旧仓里的 a 必须被墓碑挡住
+	rows, ents := mergeSnapshot(old, []map[string]any{{"service_name": "customIcon.b"}}, nil, false, true, deadSvc, deadEnt)
+	for _, r := range rows {
+		if r["service_name"] == "customIcon.a" {
+			t.Fatalf("墓碑里的行不该被合并回来: %v", rows)
+		}
+	}
+	if len(rows) != 1 || len(ents) != 1 {
+		t.Fatalf("应只剩 b，实际 rows=%d ents=%d", len(rows), len(ents))
+	}
+	for _, e := range ents {
+		if e["service_name"] == "customIcon.a" {
+			t.Fatalf("墓碑里的 entry 不该被合并回来: %v", ents)
+		}
+	}
+	// 即使库里那条又被谁插回来了（滞后的自愈），墓碑也挡住它进仓
+	rows, _ = mergeSnapshot(old, []map[string]any{{"service_name": "customIcon.a"}}, nil, false, true, deadSvc, deadEnt)
+	for _, r := range rows {
+		if r["service_name"] == "customIcon.a" {
+			t.Fatalf("墓碑里的名字不该从库里再进仓: %v", rows)
+		}
+	}
+
+	// Revive 之后同名重新建：能进仓
+	st := New(config.Config{DataDir: t.TempDir()}, "test")
+	st.MarkDeleted("customIcon.a")
+	st.Revive("customIcon.a")
+	svc, ent := st.deadCopy()
+	if svc["customIcon.a"] || ent["customIcon.a"] {
+		t.Fatalf("Revive 之后不该再有墓碑: svc=%v ent=%v", svc, ent)
+	}
+	rows, _ = mergeSnapshot(old, []map[string]any{{"service_name": "customIcon.a"}}, nil, false, true, svc, ent)
+	if len(rows) != 2 {
+		t.Fatalf("Revive 之后同名应能进仓，实际 %d 行", len(rows))
+	}
+}
+
+// 替换模式自动记墓碑：旧仓里有、这次库里没有的名字，之后合并写不能把它带回来。
+
+func TestNoteRemoved(t *testing.T) {
+	dead := map[string]bool{}
+	noteRemoved(dead,
+		[]map[string]any{{"service_name": "customIcon.a"}, {"service_name": "customIcon.b"}},
+		[]map[string]any{{"service_name": "customIcon.b"}})
+	if !dead["customIcon.a"] || dead["customIcon.b"] {
+		t.Fatalf("只该记 a 的墓碑: %v", dead)
 	}
 }
 

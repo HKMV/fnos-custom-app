@@ -528,14 +528,16 @@ func bareServiceName(m map[string]any) string {
 	return s
 }
 
-var nameRe = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+// 服务名允许连字符：库里老数据就有 customIcon.clash-party 这类名字，
+// 编辑时不能因为校验更严反而改不动（表单提交的原值会被拒）。
+var nameRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 func validateName(bare string) error {
 	if bare == "" {
 		return fmt.Errorf("请输入服务名称")
 	}
 	if !nameRe.MatchString(bare) {
-		return fmt.Errorf("服务名称仅支持字母、数字、下划线组合")
+		return fmt.Errorf("服务名称仅支持字母、数字、下划线、连字符组合")
 	}
 	if len(bare) > 64 {
 		return fmt.Errorf("服务名称太长（最多 64 个字符）")

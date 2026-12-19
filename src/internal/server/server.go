@@ -47,14 +47,18 @@ func NewWithStore(cfg config.Config, st api.Store) *Server {
 		AfterList:  s.store.MaybeSave,
 		AfterWrite: func(info api.WriteInfo) { go s.afterWrite(info) },
 		AfterDelete: func(name string) {
-			// 图标仓要同步缩水：DELETE 回 200 之前仓里就不能再有这一条了。
-			// 放 goroutine 里的话，紧接着的重载/周期对账会拿着旧仓把刚删的图标补回来（实测会复活）。
+			// 删图标：全部同步做完再回 200。
+			//   1) 记墓碑 —— 仓只合并不缩水，没墓碑的话紧接着一次合并写/自愈对账
+			//      会拿旧仓把这条刚删的图标连同 entry 一起补回来（实测 clash-party 复活）；
+			//   2) 先摘 entry，再重建图标仓 —— 反过来的话 Rebuild 会把刚删的 entry 行
+			//      一起写进快照，后续 restoreMissing 又照它补回来。
+			s.store.MarkDeleted(name)
+			s.uninstallEntry(name)
 			if err := s.store.Rebuild(); err != nil {
 				log.Printf("删图标后重建图标仓失败: %v", err)
 			} else {
 				log.Printf("删图标后重建图标仓: %s", name)
 			}
-			go s.uninstallEntry(name)
 		},
 		FillIcon: proxy.FillIcon,
 		Restart:  func() { go s.reload() },
@@ -147,6 +151,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // afterWrite 是保存（新增/更新）成功后的后置规整：库里的地址抹成规范形态、
 // 自愈 + 图标图片快照、按需同步系统图标（trim_sac.entry）、最后按库重存图标仓。
 func (s *Server) afterWrite(info api.WriteInfo) {
+	// 用户主动写了这个名字（新增/改名/保存）：解除墓碑，新数据才能进仓
+	s.store.Revive(info.Name)
 	if s.cfg.Normalize {
 		if res, err := s.heal.Normalize(); err != nil {
 			log.Printf("后置规整 app_service 失败: %v", err)

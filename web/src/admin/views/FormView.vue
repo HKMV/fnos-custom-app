@@ -292,7 +292,10 @@ function syncInstall() {
     installSystem.value = false
     return
   }
-  installSystem.value = installed.names.includes(name)
+  // 表单里的服务名是不带前缀的短名（详情接口回填的就是短名），
+  // 而 __portal/installed 给的是库里的全名 customIcon.<name>，两边要对上
+  const full = /^customIcon\./.test(name) ? name : 'customIcon.' + name
+  installSystem.value = installed.names.includes(full)
 }
 
 async function refreshInstalled() {
@@ -370,7 +373,7 @@ function validate() {
   errors.url = ''
   const name = form.service_name.trim()
   if (!name) errors.service_name = '请输入服务名称'
-  else if (!/^[A-Za-z0-9_]+$/.test(name)) errors.service_name = '服务名称仅支持字母、数字、下划线组合'
+  else if (!/^[A-Za-z0-9_-]+$/.test(name)) errors.service_name = '服务名称仅支持字母、数字、下划线、连字符组合'
   if (!form.title.trim()) errors.title = '请输入图标显示名称'
   const url = form.url.trim()
   if (!url) errors.url = '请输入访问路径'

@@ -72,6 +72,7 @@ func (s *Store) Reconcile(tag string) (string, error) {
 // restoreMissing 把仓里有、库里没有的行补回两张表。
 func (s *Store) restoreMissing(snap *Snapshot) (string, error) {
 	var parts []string
+	deadSvc, deadEnt := s.deadCopy()
 
 	haveSvc, err := s.ExistingNames("appcenter",
 		`select coalesce(string_agg(service_name, E'\n'), '') from app_service `+
@@ -88,7 +89,7 @@ func (s *Store) restoreMissing(snap *Snapshot) (string, error) {
 		}
 		name, _ := r["service_name"].(string)
 		name = strings.TrimSpace(name)
-		if name == "" || name == appSelfService || haveSvc[name] {
+		if name == "" || name == appSelfService || haveSvc[name] || deadSvc[name] {
 			continue
 		}
 		rows = append(rows, r)
@@ -121,7 +122,7 @@ func (s *Store) restoreMissing(snap *Snapshot) (string, error) {
 		}
 		name, _ := r["service_name"].(string)
 		name = strings.TrimSpace(name)
-		if name == "" || name == appSelfService || haveEnt[name] {
+		if name == "" || name == appSelfService || haveEnt[name] || deadEnt[name] {
 			continue
 		}
 		ents = append(ents, r)
