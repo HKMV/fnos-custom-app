@@ -1,7 +1,7 @@
 # customIcon — fnOS 扩展图标管理（增强分支）
 
 ![fnOS](https://img.shields.io/badge/fnOS-%3E%3D1.1.3100-008000)
-![version](https://img.shields.io/badge/version-2.7.11-green)
+![version](https://img.shields.io/badge/version-3.0.0-green)
 ![license](https://img.shields.io/badge/license-MIT-purple)
 
 用于自定义生成第三方应用、docker 应用及外部链接的图标快捷方式，兼容 App、http 与 https 访问。
@@ -10,8 +10,8 @@
 
 fnOS 上「扩展图标管理」第三方应用包的**增强分支**。上游 `FNOSP/App.Bin.customIcon` 是一个只有编译产物、没有前端与 CGI 源码的应用包；本仓库在把它真正跑通的过程中补上了三块上游没有的东西：
 
-1. **统一网关**（`gateway/`，Go 源码）：`/app/customIcon` 入口 + `/p/<端口>/` 子路径反向代理，让图标在 FN Connect 中继下也能打开。
-2. **界面覆盖层**（`overlay/`）：移动端适配、列表卡片化、页脚、每行「打开」入口。
+1. **统一网关**（`src/`，Go 源码）：`/app/customIcon` 入口 + `/p/<端口>/` 子路径反向代理，让图标在 FN Connect 中继下也能打开。
+2. **自研前端**（`web/`，Vite + Vue 3 + UnoCSS）：门户 + 管理界面都是自己的源码，网关直接出盘（`app/web/`），不再依赖上游打包产物，也没有注入层。
 3. **数据自愈**：`appcenter.app_service` 行被升级清掉时按 `trim_sac.entry` 补回；图标图片快照进数据库，升级不再需要重传。
 
 > 基于 [FNOSP/App.Bin.customIcon](https://github.com/FNOSP/App.Bin.customIcon) 优化。
@@ -26,13 +26,14 @@ fnOS 上「扩展图标管理」第三方应用包的**增强分支**。上游 `
 ```
 /var/apps/customIcon/
 ├── customIcon.sock          # 网关监听的 Unix Socket，系统网关转发到此
-├── customIcon-gateway       # 网关二进制
-├── ui/index.cgi             # 上游业务逻辑（编译产物，无源码）
-├── ui/images/*.png          # 图标图片，被网关快照进库
-└── dist/index.html          # SPA（上游构建产物 + overlay 注入）
+├── web/                     # 前端产物（网关出盘）：portal.html / admin.html / assets/* / favicon.svg
+├── ui/customIcon-gateway    # 网关二进制（门户 / 前端出盘 / 图标接口 / 反代全在这一个进程里）
+├── ui/images/*.png          # 图标图片（网关出 /images/*，并快照进库）
+└── ui/config                # 应用声明（appcenter 对账 app_service 用）
 ```
 
-入口：`/app/customIcon`（系统先校验登录态，再转发给 socket，因此内网、系统域名、FN Connect 是同一个地址）。老 CGI 通道 `/cgi/ThirdParty/customIcon/index.cgi/` 仅作兼容保留。
+入口：`/app/customIcon`（系统先校验登录态，再转发给 socket，因此内网、系统域名、FN Connect 是同一个地址）。
+上游的 `index.cgi` 已移除：图标接口由网关原生实现（`src/internal/api`），包里不再带无源码的编译产物。
 
 ## 使用
 
@@ -42,16 +43,41 @@ fnOS 上「扩展图标管理」第三方应用包的**增强分支**。上游 `
 
 ## 保存时自动取图标
 
-编辑界面的图标只能走「选择图片」（`el-upload` 是受控组件，脚本往 `input[type=file]` 塞 File 不会进 Vue 的表单模型，
-实测请求体里 `iconBase64` 仍是空串），所以取图标放在网关侧：**保存 / 更新时如果 `iconBase64` 为空，
-就按表单里配的访问地址去目标站点抓一个**。
+编辑界面的图标走「选择图片」（前端 canvas 居中裁成 1:1 再缩到 256×256，统一存 PNG），
+也可以不传：**保存 / 更新时如果 `iconBase64` 为空，网关会按表单里配的访问地址去目标站点抓一个**。
 
 - 内部链接：`访问端口` + `访问路径` → `http://127.0.0.1:<端口><路径>`（NAS 上的服务和网关同一台机器）
 - 外部链接：`访问路径` 里的完整 URL 原样使用
 - 抓取顺序：页面里 `<link rel="icon">` / `apple-touch-icon` → `/favicon.ico` → `/favicon.png` → `/apple-touch-icon.png`
 - 只认文件魔数（PNG / JPEG / GIF / WebP / ICO / SVG），不信 `Content-Type`；单文件上限 256 KB，整体超时 6 s
-- 自己传了图标就不覆盖；两处都没有则原样转发。抓取失败不影响保存，日志里留一行
+- 自己传了图标就不覆盖；两处都没有（或抓取失败）则存默认图标 `ui/images/icon_256.png`，不影响保存。抓取失败日志里留一行
   `取图标失败（地址）：原因`，成功则是 `已从 <地址> 取到图标：image/png，base64 N 字节`
+
+## 升级不丢图标
+
+fnOS 装新版 `.fpk` 时会把 `appcenter.app_service` 里 `ui/config` 没声明的行清掉（本应用只剩
+`customIcon.Application`），`trim_sac.entry` 里的自定义条目会被删掉或打成 `state='upgrading'`，
+`ui/images/*.png` 跟着安装目录一起被覆盖。也就是说：**库里那两张表和安装目录里的图片，
+都不是用户图标的安全副本。**
+
+真正持久的两份数据放在升级碰不到的地方：
+
+- **图标仓** `var/icons-snapshot.json`（`TRIM_PKGVAR`，和门户密码同目录）：`app_service` 行 + `entry` 行。
+  后台写仓**只合并、不缩水** —— 库里只剩 `customIcon.Application` 时，仓里的用户行一条都不动
+  （老版本每次启动照库重存，升级后把好快照覆盖成只剩 1 行，下一次升级就真的全没了）。
+- **图片快照** `trim_sac.customicon_image_bak`：图标 PNG 字节（`images.go`）。
+
+每次自愈（启动、每 60 秒、每次写操作后）都会做一次对账，幂等：
+
+| 情况 | 处理 |
+| --- | --- |
+| 仓里有、库里没有 | 补回 `app_service` + `entry`（按 `service_name` 去重，不会插重复行） |
+| 库里有、仓里没有 | 并进仓 |
+| 用户在界面上删图标（`DELETE /api/services/<id>` 成功） | 摘掉 `entry` 行 + 按库重建仓（唯一允许缩水的路径） |
+
+- 日志留一行 `从图标仓补回 app_service N 行 + 系统图标 M 行`。
+- `customIcon.Application` 是 `ui/config` 声明、应用中心自己维护的那条：不进仓，也不参与「库里还有没有数据」的判断。
+- `/__gateway/health` 的 `store` 段能看到仓在不在、几条、什么时候写的。
 
 ## 两层结构
 
@@ -59,24 +85,25 @@ fnOS 上「扩展图标管理」第三方应用包的**增强分支**。上游 `
 
 | 层 | 内容 | 怎么进 |
 | --- | --- | --- |
-| 第一层 门户 | 图标网格，点一下直达目标应用（内网直连 / 中继前缀自动判定，规则与管理页一致） | 默认就是 |
-| 第二层 管理 | 原来的 SPA：新增 / 编辑 / 删除图标、重载服务 | 右上角「管理」，**要密码** |
+| 第一层 门户 | 图标网格（`portal.html`），点一下直达目标应用（内网直连 / 中继前缀自动判定，规则与管理页一致） | 默认就是 `/` |
+| 第二层 管理 | 管理界面（`admin.html`，前端路由 `/admin/`、`/admin/add`、`/admin/edit/<id>`）：新增 / 编辑 / 删除图标、重载服务、改密码 | 右上角「管理」，**要密码** |
 
 密码不预置、不写在配置里：**第一次点「管理」时自己设**（至少 6 位，两次输入），之后每次都要输。
 哈希与签名密钥存在 `<appdest 的父目录>/var/portal.json`（优先 `TRIM_PKGVAR`），升级覆盖 app 目录不会丢，
 文件权限 `0600`，密码不落明文。
 
-- 会话：HMAC 签名的 cookie，12 小时，`HttpOnly` + `SameSite=Lax`；改密码需要已登录且验证旧密码。
-- 防护：未登录时只放行**只读**的 `api/icons`（门户要渲染列表）与 `/p/` 图标代理，写接口一律 401；访问其它内部页面 302 回门户。
+- 会话：HMAC 签名的 cookie，12 小时，`HttpOnly` + `SameSite=Lax`；改密码需要已登录且验证旧密码（入口在管理界面右上角「改密码」）。
+- 防护：未登录时只放行**只读**的 `api/icons`（门户要渲染列表）、`/assets/`、`/favicon.*`、`/images/` 与 `/p/` 图标代理，写接口一律 401；访问 `/admin/*` 302 回门户。
 - 只显示 `if_admin=f` 的图标给未登录者，管理员专属图标登录后才出现。
 - 门户顶部显示可见图标数量；图标超过 8 个时出现搜索框（前端过滤，不发请求）。
-- 首页 `/<prefix>/` **永远是门户**，登录了也一样；管理界面在 `?admin=1` 上（未登录访问它同样回门户）。
-  从管理界面左下角的「入口」按钮（窄屏收成左上角圆钮）回到门户。
+- 首页 `/<prefix>/` **永远是门户**，登录了也一样；管理界面在 `/admin/` 上（历史入口 `?admin=1` 仍兼容，已授权时直接出管理界面）。
+  管理界面右上角「返回入口」回门户。
+- 页脚固定一行：`扩展图标管理 · HKMV/fnos-custom-app · 基于 FNOSP/App.Bin.customIcon 优化 · 内网直连/外网中继 · v<版本>`。
 - 忘记密码：删掉 `var/portal.json`，下次点「管理」重新设置。
 - 不想要门户（恢复成直接进管理界面）：`CUSTOMICON_PORTAL=0`。
 
-验证：`tools/verify-portal.mjs` 用真浏览器跑 17 条断言（默认门户 / 两种图标地址形态 / 写接口被拦 / 首次设密码 /
-退出回门户 / 错密码提示 / 正确密码放行 / 换设备仍需密码 / 无 JS 报错），配 `tools/mockcgi/index.cgi` 可脱离真机复现。
+验证：`tools/verify/verify-web.mjs` 用真浏览器（puppeteer-core）跑 21 条断言（门户渲染 / 点管理弹密码框 /
+列表 / 新增 / 编辑改端口不丢不串 / 保存回列表 / 深链刷新 / 改密码框 / 深色 / 390px 移动端无横向溢出 / 无 4xx / 无 JS 报错）。
 
 ## 中继访问与 `/p/` 前缀代理
 
@@ -119,21 +146,25 @@ fnOS 上「扩展图标管理」第三方应用包的**增强分支**。上游 `
 
 一句话：**前缀代理能救「大多数应用」，救不了「必须在根路径部署」的应用**。这类应用正解是它自己支持 base path（Jellyfin / qBittorrent 那类都有配置项）。
 
-## 界面覆盖层 `overlay/`
+## 前端 `web/`（Vite + Vue 3 + UnoCSS）
 
-`app/dist/index.html` 是上游构建产物、没有前端源码，所以界面改动以覆盖层形式随包分发 —— `index.cgi` 从磁盘读 `dist/index.html`，改完不需要重编译 Go 产物。
+界面源码全部在 `web/`，构建产物落到 `app/web/` 并随 fpk 分发；网关自己出盘，不再有上游 `dist/index.html`，也没有注入层。
 
 | 文件 | 内容 |
 | --- | --- |
-| `overlay/ui.css` | 设计 token、列表/表单外观、≤900px 表格转卡片、≤380px 属性行单列、深色模式 |
-| `overlay/ui.js` | 从表头写 `data-label`（卡片里的字段名）、标记空单元格、注入页脚、每行补「打开」入口 |
-| `tools/inject-ui.py` | 把上面两个文件注入 `app/dist/index.html`，幂等（整块替换），默认 dry-run |
+| `web/portal.html` / `web/admin.html` | 两个入口：门户页、管理界面（`vite.config.js` 里配了双入口，`base` 是 `/app/customIcon/`） |
+| `web/src/portal/` | 门户：图标网格、搜索（≥9 个才出现）、右上角「管理」（已登录显示「进入管理」） |
+| `web/src/admin/` | 管理：自写极简 history 路由（`/admin/`、`/admin/add`、`/admin/edit/<id>`），`api.js` 封接口，`views/ListView.vue`、`views/FormView.vue` |
+| `web/src/shared/` | `base.js`（`BASE` / `request()` / `ApiError`）、`urls.js`（内网/中继判定、打开地址）、`state.js`（版本与访问方式）、组件 `PasswordDialog` / `Modal` / `ToastHost` / `AppFooter` |
+| `web/src/styles/style.css` | 设计 token（浅/深色）、按钮/输入/表格/卡片/弹窗/页脚、≤860px 表格转卡片、≤720px 与 ≤420px 断点、粗指针放大热区 |
+| `web/public/favicon.svg` | 自绘 SVG 图标（蓝色渐变圆角方 + 2×2 方块 + 加号），无上游署名；`ICON.PNG` / `ICON_256.PNG` / `app/ui/images/*.png` 都由它渲染 |
+| `web/uno.config.js` | UnoCSS（presetUno + transformerDirectives），颜色映射到 CSS 变量 |
 
-约束：只加样式和结构标注，不删改 DOM 与业务逻辑。`overlay/` 只是源文件，**不进安装包**。
+界面约定：访问路径只填内部服务端口后面的路径（`/` 或 `/panel`），「自定义URL」是只读预览（`/app/customIcon/p/<端口><路径>`，和网关 `iconurl` 同口径）；保存时端口和路径分字段提交，不会互相覆盖。已去掉历史上的「批量填端口」。图标删除按钮只在已选图标时出现，不单独占一行。
 
 ### 「打开」入口
 
-列表每行（窄屏每张卡片）前多一个「打开」，是原生 `<a href>`：当前页导航，Ctrl/中键点击由浏览器另开标签，移动端长按走系统链接菜单，`title` 显示完整目标地址。地址按当前访问方式自动切换，页脚显示 `内网直连` / `外网中继`：
+列表每行（窄屏每张卡片）前有「打开」，门户每个图标本身也是原生 `<a href>`：当前页导航，Ctrl/中键点击由浏览器另开标签，移动端长按走系统链接菜单，`title` 显示完整目标地址。地址按当前访问方式自动切换，页脚显示 `内网直连` / `外网中继`：
 
 | 当前访问方式 | 判定 | 打开地址 |
 | --- | --- | --- |
@@ -141,7 +172,7 @@ fnOS 上「扩展图标管理」第三方应用包的**增强分支**。上游 `
 | 外网中继 | 其余（`*.fnos.net` 等） | `<当前站点>/app/customIcon/p/<端口><路径>` |
 | 外部链接 | `url` 是完整 URL、解析不出端口 | 原样打开 |
 
-判定只看地址栏，不额外发请求。表格里只渲染解析后的端口与路径，外部链接的原始 URL 拿不到，所以 `ui.js` 额外读一次列表接口（同源、5 秒缓存）按图标名建索引；接口失败才退回读表格文本，且只认数字端口。拼不出地址时按钮置灰。
+判定只看地址栏，不额外发请求；拼不出地址时按钮置灰。
 
 | 从哪里访问管理页 | 点「打开」跳到 |
 | --- | --- |
@@ -153,69 +184,137 @@ fnOS 上「扩展图标管理」第三方应用包的**增强分支**。上游 `
 
 | 机制 | 说明 |
 | --- | --- |
-| `entry.state` | appcenter 安装/升级会把非 `config` 声明条目置成 `upgrading`，桌面只渲染 `running`。`cmd/install_callback`、`cmd/upgrade_callback` 事后置回。 |
-| `appcenter.app_service` | appcenter 按 `ui/config` 对账重建这张表，用户自建行被删、行 id 每次都变。`gateway/heal.go` 启动时、每 60 秒、每次写请求后按 `trim_sac.entry` 补回（幂等，`CUSTOMICON_HEAL=0` 可关）。 |
-| 图标图片 | `index.cgi` 把 png 写在 `ui/images/`，升级整包覆盖就没了。`gateway/images.go` 快照进 `trim_sac.customicon_image_bak`（`file_name` / `data bytea` / `size`，走 psql stdin），文件缺失或 0 字节时写回。 |
+| `entry.state` | appcenter 安装/升级会把非 `config` 声明条目置成 `upgrading`，桌面只渲染 `running`。`cmd/install_callback`、`cmd/upgrade_callback` 事后置回，网关自愈再兜一层。 |
+| `appcenter.app_service` | appcenter 按 `ui/config` 对账重建这张表，用户自建行被删、行 id 每次都变。`src/internal/heal/heal.go` 启动时、每 60 秒、每次写请求后：先跟图标仓对账补回缺失行，再按 `trim_sac.entry` 补齐（幂等，`CUSTOMICON_HEAL=0` 可关）。 |
+| 图标图片 | 图标接口把上传的 png 写在 `ui/images/`，升级整包覆盖就没了。`src/internal/heal/images.go` 快照进 `trim_sac.customicon_image_bak`（`file_name` / `data bytea` / `size`，走 psql stdin），文件缺失或 0 字节时写回。 |
 
-健康检查 `/__gateway/health` 会输出 `heal` 与 `images` 段；自愈出错不影响请求。
+## 图标接口（原生实现，`src/internal/api`）
+
+存储仍是 `appcenter.app_service`（psql 读写，见 `pgsql.go`），HTTP 契约与前端保持不变：
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/icons?page=&pageSize=&service_name=&title=` | 列表（分页 + ILIKE 过滤），`{data,page,size,total}`，空结果 `data` 是 `[]` |
+| `GET /api/services/<id>` | 单条（`service_name` 不带 `customIcon.` 前缀，编辑页直接回填） |
+| `POST /api/services` | 新增 → 201 空 body；重名 409、名字不合法 400 |
+| `PUT /api/services/<id>` | 更新 → 200 空 body；按 id 更新，可改 `service_name`（重名 409） |
+| `DELETE /api/services/<id>` | 删除 → 200 空 body，幂等 |
+| `GET /api/check/<name>` | 重名检查 `{count:N}`（名字带不带 `customIcon.` 都认） |
+| `GET /api/restartService/<id>` | 重载：规整 + 自愈 + 图片快照 + 图标仓对账（异步） |
+
+写侧口径统一在 `canonicalize` / 读侧在 `present` + `decodeRowURL`（规则在 `internal/iconurl`）：内部服务存
+`url=http://${host}:<端口><路径>`、`full_url=<前缀>/p/<端口><路径>`、`url_type=1`；外部链接原样存、`url_type=2`。
+请求里 `iconBase64` 非空 → 写文件 `ui/images/<name>.<ext>`；`iconBase64` 为空串 → 回退默认图标；没有这个字段 → 沿用原图。
+请求带 `ci_install_system` 时，保存后按它同步 `trim_sac.entry`（装/卸系统图标）。
+
+健康检查 `/__gateway/health` 会输出 `api: native`、`images_dir`、`heal`、`images`、`store` 段；自愈出错不影响请求。
+
+## 代码结构
+
+```
+.                                      fnOS 包本体（manifest / cmd/ / config/ / ICON*.PNG）
+web/                                   前端源码（Vite + Vue 3 + UnoCSS）
+├── portal.html / admin.html           双入口
+├── vite.config.js                     base=/app/customIcon/，outDir=../app/web
+├── uno.config.js                      UnoCSS 配置
+├── public/favicon.svg                 自绘图标
+└── src/
+    ├── styles/style.css               设计 token / 组件样式 / 响应式 / 深色
+    ├── shared/                        base.js（请求）、urls.js（地址判定）、state.js、toast.js、components/*
+    ├── portal/                        PortalApp.vue
+    └── admin/                         router.js、api.js、AdminApp.vue、views/{ListView,FormView}.vue
+src/                                   Go 源码（module github.com/HKMV/fnos-custom-app）
+├── go.mod
+├── cmd/customIcon-gateway/main.go     进程入口（薄封装，只调 internal/server.Main）
+└── internal/
+    ├── version/                       版本号（唯一来源）
+    ├── config/                        配置解析（appdest / prefix / socket / web / images）
+    ├── db/                            psql 调用与 SQL 字面量转义
+    ├── iconurl/                       图标 URL 形态规则（端口/路径解析、中继前缀换算、规范形态）
+    ├── store/                         图标仓（icons-snapshot.json）读写、合并、与库对账
+    ├── heal/                          自愈流水线：entry→app_service 补齐、图片快照表、系统图标增删
+    ├── portal/                        门户层：密码、cookie、访问方式判定、返回门户悬浮按钮
+    ├── api/                           原生图标接口（store 接口 + PgStore(psql) + MemoryStore、图标文件读写）
+    ├── proxy/                         /p/<端口>/ 子路径反向代理、shim 注入、保存时抓图标（FillIcon）
+    └── server/                        HTTP 路由、前端出盘（web.go）、门户接口、健康检查与诊断、写后置动作
+app/                                   进包的运行目录（app.tgz 只打 web/ 与 ui/）
+├── web/                               前端构建产物（portal.html / admin.html / assets/* / favicon.svg）
+└── ui/                                customIcon-gateway（网关）+ images/ + config
+cmd/                                   fnOS 生命周期脚本（bash；文件名是 appcenter 的调用协议，必须留在顶层）：
+  main                                 start / stop / restart / status / log / fix
+  install_callback / upgrade_callback  装完、升级后恢复桌面条目状态并修正历史数据形态
+  *_init / uninstall_* / config_*      6 个占位钩子（该阶段无动作，统一 no-op）
+  lib/common.sh                        install/upgrade 回调共用的连库与条目状态恢复
+tools/
+├── build/                             产物构建
+│   ├── build-frontend.ps1             构建 web/ → app/web（Vite），并校验产物
+│   ├── build-gateway.ps1              交叉编译网关 → build/customIcon-gateway，并拷到 app/ui 校验 md5
+│   └── pack.py                        校验（版本 / 网关 md5 / 前端产物是否最新）+ 打 build/customIcon_<版本>_x86_64.fpk
+├── verify/                            验证脚本（本机 + NAS）
+│   ├── verify.sh                      NAS 上逐项断言
+│   ├── verify-web.mjs                 真浏览器 21 条：门户 / 管理 / 新增 / 编辑 / 深色 / 移动端
+│   └── verify-{open,proxy-dom}.mjs    「打开」与中继前缀代理断言
+├── mock/                              验证用的假目标：fakeapp.js（前缀代理断言用）
+└── diag/                              只读诊断（NAS 上跑）：diagnose-icons.sh 图标丢失、relay-what.sh 中继取证
+```
+
+数据流：`浏览器 → 系统网关 → unix socket → customIcon-gateway →（门户鉴权 / 前端出盘 / 原生图标接口 internal/api）→ PostgreSQL`，
+`/p/<端口>/` 走 `src/internal/proxy` 直连应用端口。持久数据只有两处：`TRIM_PKGVAR` 下的图标仓/门户密码，以及库里的图片快照表。
 
 ## 构建
 
 ```bash
-# 1. 交叉编译网关（产物是 linux/amd64 静态 ELF）
-powershell -File gateway/build.ps1
-cp gateway/customIcon-gateway app/ui/customIcon-gateway
+# 1. 构建前端：web/ → app/web（首次会自动 npm install）
+powershell -File tools/build/build-frontend.ps1
 
-# 2. 改界面后重新注入（幂等）
-python tools/inject-ui.py --write
+# 2. 交叉编译网关（产物是 linux/amd64 静态 ELF），顺手拷进 app/ui 并校验 md5
+powershell -File tools/build/build-gateway.ps1
 
-# 3. 打包：app/{dist,ui,config} → app.tgz，manifest 的 checksum 必须等于 app.tgz 的 md5
-#    发布版 manifest 以上一版包内 manifest 为基底，只改 version 与 checksum
+# 3. 打包：先校验版本 / 网关二进制 / 前端产物是否最新，再出 app.tgz 与 fpk
+python tools/build/pack.py --write     # 不加 --write 只校验并打印计划
 ```
 
-`.gitignore` 排除了 `build/` 与 `gateway/customIcon-gateway`，**fpk 与本地编译产物不入库**。
+`.gitignore` 排除了 `build/`（编译产物与 fpk 输出）与 `web/node_modules/`；`app/web/` 是构建产物，跟旧版 `app/dist` 一样入库。
 
 ## 验证
 
 | 命令 | 覆盖 |
 | --- | --- |
-| `go test ./...`（在 `gateway/`） | 前缀重写、gzip 协商、Location、JS 注入、自愈 SQL、门户鉴权（设密码 / 登录 / 退出 / 改密码 / cookie 篡改 / state） |
-| `node tools/verify-portal.mjs` | 真浏览器 17 条：默认落门户、图标地址两种形态、写接口被拦、首次设密码、退出、错密码、换设备、无 JS 错误 |
-| `node tools/verify-proxy-dom.mjs` | 真浏览器 15 条：无根路径泄漏 / 无 4xx / SW 被拦 / 静态+运行时资源带前缀 / Worker 内 fetch / WebSocket 101 透传 |
-| `node tools/verify-open.mjs` | 「打开」四种情况真的加载出应用页面 |
-| `node tools/verify-ui.mjs` | 多视口：无横向溢出、卡片化、页脚、空态、深色 |
-| `bash tools/verify.sh` | 在 NAS 上逐项断言数据形态、网关版本、代理路由、图片快照 |
+| `go test ./...`（在 `src/`） | 前端出盘（门户 / 管理 SPA / assets / images / 防穿越）、前缀重写、gzip 协商、Location、JS 注入、自愈 SQL、门户鉴权、原生图标接口（列表/CRUD/409/404/重名检查/重载、图标落盘、地址形态规整） |
+| `GW_BASE=http://<host>:<port>/app/customIcon/ PORTAL_PW=<管理密码> node tools/verify/verify-web.mjs` | 真浏览器 21 条：门户渲染与页脚、点管理弹密码框、列表、新增表单与自定义 URL 预览、编辑改端口不丢不串、保存回列表、深链刷新、改密码框、深色、390px 移动端无横向溢出、无 4xx、无 JS 报错 |
+| `node tools/verify/verify-proxy-dom.mjs` | 真浏览器：无根路径泄漏 / 无 4xx / SW 被拦 / 静态+运行时资源带前缀 / Worker 内 fetch / WebSocket 101 透传 |
+| `node tools/verify/verify-open.mjs` | 「打开」四种情况真的加载出应用页面 |
+| `bash tools/verify/verify.sh` | 在 NAS 上逐项断言数据形态、网关版本、前端产物、代理路由、图片快照 |
 
-前缀代理的验证需要一个假面板：`tools/fakeapp.js` 会 gzip、发 `url(/`、三种引号 `fetch`、运行时赋值 `img.src`、注册 SW、建 Worker、做真 WS 升级、302 到自己的绝对地址。跑法是把它放在目标端口起一个进程，再由网关代理到它：
+前缀代理的验证需要一个假面板：`tools/mock/fakeapp.js` 会 gzip、发 `url(/`、三种引号 `fetch`、运行时赋值 `img.src`、注册 SW、建 Worker、做真 WS 升级、302 到自己的绝对地址。跑法是把它放在目标端口起一个进程，再由网关代理到它：
 
 ```bash
-node tools/fakeapp.js &                       # 假面板，默认 18081
-CUSTOMICON_HEAL=0 gateway/customIcon-gateway \
+node tools/mock/fakeapp.js &                  # 假面板，默认 18081
+CUSTOMICON_HEAL=0 build/customIcon-gateway \
   --listen tcp:0.0.0.0:18080 --prefix /app/customIcon \
-  --appdest app/ui --socket /tmp/gw.sock &    # --appdest 必须指向含 index.cgi 的目录
+  --appdest app/ui --socket /tmp/gw.sock &    # proxy 断言不依赖前端产物，--appdest 指到含 images/ 的目录即可
 
-GW_HOST=127.0.0.1 GW_PORT=18080 APP_PORT=18081 node tools/verify-proxy-dom.mjs
+GW_HOST=127.0.0.1 GW_PORT=18080 APP_PORT=18081 node tools/verify/verify-proxy-dom.mjs
 ```
-
-本机预览管理界面用 `python tools/preview-mock.py 18080`。
 
 > 注意：Docker Desktop 的端口映射在 Windows 上只出现在 WSL vEthernet 地址（如 `172.21.208.1`），`127.0.0.1` 连不通，验证脚本用 `GW_HOST` 指定。
 
 ## 已知限制
 
-- `app/ui/index.cgi` 是编译产物，源码不在本仓库。它插入条目时仍会写 `http://<host>/cgi/ThirdParty/customIcon/index.cgi/?toURL=...`，网关会在启动与每次增改后改写回 `/app/customIcon/?toURL=...`（`CUSTOMICON_NORMALIZE=0` 可关）。已有图标要立刻修正：
+- 图标接口已由网关原生实现，不再调用 `index.cgi`；老版本留在库里的 `/cgi/ThirdParty/customIcon/index.cgi/?toURL=...` 形态由启动规整 / 自愈改写成 `/app/customIcon/p/<端口><路径>`（`CUSTOMICON_NORMALIZE=0` 可关）。已有图标要立刻修正：
 
   ```bash
   bash /var/apps/customIcon/cmd/main fix
   ```
 
-- 网关的可选口径：`-uri-mode` / `CUSTOMICON_URI_MODE` 为 `legacy`（默认）/ `stripped` / `native`，换新版 `index.cgi` 时切换。`legacy` 是必须的：`index.cgi` 的 `handleRequest` 第一步是 `SplitN(r.URL.Path, "index.cgi", 2)`，切不出来就 302，所以网关必须「报旧不报新」，否则重定向打不完。
-- 中继流量落在 `10.126.126.0/24` 隧道网段，抓 5666 抓不到，排障用 `tools/relay-what.sh`。
+- 旧库里 `url` 形态不一的记录在读取时由 `decodeRowURL` 统一归位（`http://${host}:<端口><路径>` + `full_url`），不用手工改库。
+- 中继流量落在 `10.126.126.0/24` 隧道网段，抓 5666 抓不到，排障用 `tools/diag/relay-what.sh`。
 
 ## 变更历史
 
 | 版本 | 主题 |
 | --- | --- |
+| **3.0.0** | **图标接口原生实现**：新增 `src/internal/api`（`Store` 接口 + `PgStore`(psql) + `MemoryStore`、`/api/icons` `/api/services[/<id>]` `/api/check/<name>` `/api/restartService/<id>`），读写口径统一（内部服务 `http://${host}:<端口><路径>` + `<前缀>/p/…`，外链原样，单条与列表字段一致）；从包内移除上游 `index.cgi`，删掉只为黑盒 CGI 存在的胶水（CGI 执行桥 `proxy/cgi.go`、URI 伪装/`-uri-mode`、老前缀响应体改写、自重定向拦截、读侧 JSON 兜底 `NormalizeIconResponse`、`proxy/service.go` 写侧改写）；`config` 去掉 `CGIPath/WorkDir/URIMode`，`heal.ImagesDir` 改用 `cfg.ImagesDir`；`/__gateway/health` 改为 `api: native` + `images_dir`；诊断端点改走 `api.List`；测试删假 CGI（`testdata/fakecgi`）并新增原生接口用例（api 包 + server 包）；前端重写为 Vite + Vue 3 + UnoCSS 工程（`web/` → `app/web/`，双入口 portal/admin，自写极简路由与组件，去掉上游 `app/dist` 与 overlay 注入层，删掉「批量填端口」）；网关新增前端出盘（`server/web.go`）与 `/images/*` 出盘（老 CGI 读 `../dist/images` 会 500），空 body 的写接口按成功处理；新自绘 SVG 图标（`favicon.svg` / `ICON*.PNG` / `ui/images/*`，无上游署名）；图标存储重构：图标仓（`var/icons-snapshot.json`）只合并不缩水、每次自愈对账补回、删图标同步摘 `entry` 并重建仓；`customIcon.Application` 不再算「库里还有数据」；Go 代码改成官方布局并收进 `src/`（`src/go.mod` + `src/cmd/customIcon-gateway` + `src/internal/`），按职责拆包（config / db / iconurl / store / heal / portal / proxy / server）；`cmd/` 只留 fnOS 协议脚本（`main` + 8 个钩子），公共连库逻辑进 `cmd/lib/common.sh`，`main` 补 `restart` 与用法；`tools/` 按作用分成 build / verify / mock / diag，打包流程固化进 `tools/build/pack.py`（可复现出包，Go 源码不进 fpk）；删掉上游重复的 `app/config/`（privilege/resource 只认包根 `config/`），`cmd/main status` 未运行改返回 3（fnOS 约定） |
 | **2.6.0** | 拆成两层：默认打开是图标门户，点图标直达应用；管理界面移到密码后面（首次自己设、存 `var/portal.json`、12h 会话、`if_admin` 登录前隐藏、`CUSTOMICON_PORTAL=0` 可退回） |
 | 2.5.4 | 发布者信息改为 HKMV，README / LICENSE 只留一行上游署名 |
 | **2.5.3** | 中继前缀代理真正覆盖运行时地址：删 `Accept-Encoding` 修复 gzip 损坏；HTML/CSS/JS 全重写；shim 覆盖 fetch/XHR/WS/Worker/同源绝对地址/DOM 属性；每个 JS 前置 shim（worker 内生效）；SW 注册拒绝 |
@@ -229,4 +328,4 @@ GW_HOST=127.0.0.1 GW_PORT=18080 APP_PORT=18081 node tools/verify-proxy-dom.mjs
 | 2.4.1 | 网关按老 CGI 世界观跑（`REQUEST_URI` 报旧路径、CGI 工作目录取 `ui/`），修「重定向你太多次」 |
 | 2.4.0 | 入口迁到统一网关 `/app/customIcon`，网关接管 service 生命周期 |
 
-工具清单见 `tools/`，每个脚本默认 dry-run，写库需 `--apply` 且会先建备份表。
+工具清单见 `tools/`：`build/` 出包、`verify/` 验证、`mock/` 假目标、`diag/` 只读诊断（图标丢失、中继取证）。会写库的一次性修复脚本已删除，对应能力由网关自愈（`src/internal/heal`）与 `cmd/upgrade_callback` 承担。

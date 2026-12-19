@@ -1,4 +1,7 @@
 /.openbitfun/
-/gateway/customIcon-gateway
 /build/
-/gateway/gateway
+/.openbitfun/search/flashgrep-index/
+__pycache__/
+
+/web/node_modules/
+/web/dist/

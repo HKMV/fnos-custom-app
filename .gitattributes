@@ -2,6 +2,6 @@
 * text=auto
 
 # 生命周期脚本必须保持 LF，否则 fnOS 上的 bash 会报 $'\r': command not found
-cmd/* text eol=lf
-tools/*.sh text eol=lf
-sql/* text eol=lf
+cmd/** text eol=lf
+tools/**/*.sh text eol=lf
+tools/mock/mockcgi/* text eol=lf

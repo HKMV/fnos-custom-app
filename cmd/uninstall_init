@@ -1,5 +1,6 @@
 #!/bin/bash
-
-### This script is called after the user uninstalls the application.
+#
+# fnOS 生命周期占位钩子：卸载前（uninstall_init）。
+# appcenter 按 cmd/<阶段>_<init|callback> 固定文件名调用，本应用该阶段没有动作。
 
 exit 0

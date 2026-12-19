@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="扩展图标管理">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5f97f8"/><stop offset="1" stop-color="#2d60d6"/></linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.12"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+    <linearGradient id="blue" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6ea6ff"/><stop offset="1" stop-color="#3271e6"/></linearGradient><linearGradient id="green" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4fd0a2"/><stop offset="1" stop-color="#159c6f"/></linearGradient><linearGradient id="violet" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a48fff"/><stop offset="1" stop-color="#6a52e4"/></linearGradient><linearGradient id="teal" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5fd8f5"/><stop offset="1" stop-color="#0f9ad0"/></linearGradient><linearGradient id="rose" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9db4"/><stop offset="1" stop-color="#e8476f"/></linearGradient><linearGradient id="indigo" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#8ea2ff"/><stop offset="1" stop-color="#4a5fe0"/></linearGradient>
+    <linearGradient id="badge" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#e6efff"/></linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <rect x="6" y="6" width="244" height="120" rx="50" fill="url(#gloss)"/>
+  <rect x="32" y="54" width="200" height="128" rx="32" fill="#0a1a46" fill-opacity="0.24"/>
+  <rect x="28" y="48" width="200" height="128" rx="32" fill="#ffffff"/>
+  <rect x="58" y="67" width="40" height="40" rx="13" fill="url(#blue)"/><circle cx="78" cy="87" r="10.32" fill="#ffffff"/>
+  <rect x="108" y="67" width="40" height="40" rx="13" fill="url(#green)"/><path d="M120.26 76.68l18.06 10.32-18.06 10.32z" fill="#ffffff" stroke="#ffffff" stroke-width="3.01" stroke-linejoin="round"/>
+  <rect x="158" y="67" width="40" height="40" rx="13" fill="url(#violet)"/><rect x="168.54" y="77.54" width="18.92" height="18.92" rx="6.02" fill="#ffffff"/>
+  <rect x="58" y="117" width="40" height="40" rx="13" fill="url(#teal)"/><rect x="69.40" y="128.40" width="17.20" height="17.20" rx="4.30" transform="rotate(45 78 137)" fill="#ffffff"/>
+  <rect x="108" y="117" width="40" height="40" rx="13" fill="url(#rose)"/><g fill="#ffffff"><circle cx="118.54" cy="137" r="4.30"/><circle cx="128" cy="137" r="4.30"/><circle cx="137.46" cy="137" r="4.30"/></g>
+  <rect x="158" y="117" width="40" height="40" rx="13" fill="url(#indigo)"/><g fill="#ffffff"><rect x="167.68" y="129.26" width="20.64" height="5.16" rx="2.58"/><rect x="167.68" y="139.58" width="12.90" height="5.16" rx="2.58"/></g>
+  <circle cx="212" cy="196" r="40" fill="#3a70dd"/>
+  <circle cx="212" cy="196" r="32" fill="url(#badge)"/>
+  <path d="M212 183v26M199 196h26" fill="none" stroke="#2f6fe6" stroke-width="11" stroke-linecap="round"/>
+</svg>

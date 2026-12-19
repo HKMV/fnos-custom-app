@@ -10,51 +10,42 @@
 #   3. 给条目补网关映射 gateway_prefix / gateway_socket（缺才补）。
 #
 # 幂等：改对了的行不再匹配；改前建备份表；任何一步失败都静默跳过，绝不让升级流程失败。
+# 连库与「条目状态置回」在 lib/common.sh（install_callback 也用它），这里只管升级要做的数据修正。
+
+here="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+[ -n "$here" ] && [ -f "$here/lib/common.sh" ] && . "$here/lib/common.sh"
+
+# lib/common.sh 引不到（打包异常）就什么都不做，别把升级流程带崩
+if ! command -v ci_psql_q >/dev/null 2>&1; then
+    exit 0
+fi
 
 APP_NAME="customIcon"
 PREFIX="/app/customIcon"
-SOCK="/var/apps/customIcon/target/customIcon.sock"
+# 网关监听的 socket：跟着安装目录走，没给 TRIM_APPDEST 时退回默认安装路径
+SOCK="${TRIM_APPDEST:-/var/apps/customIcon/target}/customIcon.sock"
 TS="$(date +%Y%m%d_%H%M%S)"
-
-psql_q() {
-    local db="$1" sql="$2"
-    if command -v sudo >/dev/null 2>&1 && sudo -n -u postgres psql -d "$db" -tAc "select 1" >/dev/null 2>&1; then
-        sudo -n -u postgres psql -d "$db" -tAc "$sql" 2>/dev/null
-        return $?
-    fi
-    if command -v psql >/dev/null 2>&1; then
-        PGHOST=/var/run/postgresql PGUSER=postgres psql -d "$db" -tAc "$sql" 2>/dev/null
-        return $?
-    fi
-    return 1
-}
-
-restore_entry_state() {
-    psql_q trim_sac "update entry set state='running', update_time=now()
-                      where service_name like '${APP_NAME}.%' and state is distinct from 'running'" >/dev/null 2>&1
-    return 0
-}
 
 fix_app_service() {
     local w n
     w="app_id = (select id from app where app_name = '${APP_NAME}') and service_name <> '${APP_NAME}.Application'"
 
     # 标题前后缀：库里存的是 \"magpie\" 这种形态，清成 magpie
-    n="$(psql_q appcenter "select count(*) from app_service where ${w}
+    n="$(ci_psql_q appcenter "select count(*) from app_service where ${w}
              and (position('\\' in title) > 0 or position('\"' in title) > 0)")"
     if [ "${n:-0}" != "0" ]; then
-        psql_q appcenter "create table app_service_bak_title_${TS} as table app_service" >/dev/null 2>&1
-        psql_q appcenter "update app_service
+        ci_psql_q appcenter "create table app_service_bak_title_${TS} as table app_service" >/dev/null 2>&1
+        ci_psql_q appcenter "update app_service
              set title = trim(both '\"' from replace(title, '\\', ''))
              where ${w} and (position('\\' in title) > 0 or position('\"' in title) > 0)" >/dev/null 2>&1
     fi
 
     # 访问路径被写成代理路径的行：还原成端口形态（端口/路径从 /p/<port><rest> 反解）
-    n="$(psql_q appcenter "select count(*) from app_service where ${w}
+    n="$(ci_psql_q appcenter "select count(*) from app_service where ${w}
              and url like '://\${host}${PREFIX}/p/%'")"
     if [ "${n:-0}" != "0" ]; then
-        psql_q appcenter "create table app_service_bak_url_${TS} as table app_service" >/dev/null 2>&1
-        psql_q appcenter "update app_service set
+        ci_psql_q appcenter "create table app_service_bak_url_${TS} as table app_service" >/dev/null 2>&1
+        ci_psql_q appcenter "update app_service set
              url         = 'http://\${host}:' || substring(url from '/p/([0-9]+)')
                            || coalesce(substring(url from '/p/[0-9]+(.*)\$'), '/'),
              default_url = 'http://\${host}:' || substring(url from '/p/([0-9]+)')
@@ -65,7 +56,7 @@ fix_app_service() {
     fi
 
     # 自定义URL 固定成生成的中继地址（用户不用手填；填了不一致的也按生成的覆盖）
-    psql_q appcenter "update app_service set
+    ci_psql_q appcenter "update app_service set
              full_url = '${PREFIX}/p/' || substring(url from '^https?://[^/:]+:([0-9]+)')
                         || coalesce(substring(url from '^https?://[^/:]+:[0-9]+(/.*)\$'), '/')
              where ${w}
@@ -82,7 +73,7 @@ fix_entries() {
     w="service_name like '${APP_NAME}.%' and service_name <> '${APP_NAME}.Application'"
 
     # 条目上的中继地址，同样固定成生成值（两种 url 形态都吃）
-    psql_q trim_sac "update entry set
+    ci_psql_q trim_sac "update entry set
              full_url = '${PREFIX}/p/' || coalesce(url::jsonb ->> 'port', substring(url::jsonb ->> 'path' from '/p/([0-9]+)'))
                         || (case when url::jsonb ? 'port' then coalesce(url::jsonb ->> 'path','/')
                                  else coalesce(substring(url::jsonb ->> 'path' from '/p/[0-9]+(.*)\$'), '/') end),
@@ -96,12 +87,12 @@ fix_entries() {
                                  else coalesce(substring(url::jsonb ->> 'path' from '/p/[0-9]+(.*)\$'), '/') end)" >/dev/null 2>&1
 
     # 访问规则固定成路径形态：手机 App 点图标读的是 entry.url，端口形态会被中继按裸端口拒掉
-    n="$(psql_q trim_sac "select count(*) from entry where ${w}
+    n="$(ci_psql_q trim_sac "select count(*) from entry where ${w}
              and coalesce(open_type, 'iframe') = 'iframe'
              and url::jsonb ? 'port'")"
     if [ "${n:-0}" != "0" ]; then
-        psql_q trim_sac "create table entry_bak_pathurl_${TS} as table entry" >/dev/null 2>&1
-        psql_q trim_sac "update entry set
+        ci_psql_q trim_sac "create table entry_bak_pathurl_${TS} as table entry" >/dev/null 2>&1
+        ci_psql_q trim_sac "update entry set
              url = json_build_object('path', '${PREFIX}/p/' || (url::jsonb ->> 'port') || coalesce(url::jsonb ->> 'path','/')),
              update_time = now()
              where ${w}
@@ -110,7 +101,7 @@ fix_entries() {
     fi
 
     # 网关映射（系统路由元数据，不是用户数据；缺才补）
-    psql_q trim_sac "update entry set
+    ci_psql_q trim_sac "update entry set
              gateway_prefix = '${PREFIX}',
              gateway_socket = '${SOCK}',
              update_time = now()
@@ -119,7 +110,7 @@ fix_entries() {
     return 0
 }
 
-restore_entry_state
+ci_restore_entry_state
 fix_app_service
 fix_entries
 exit 0

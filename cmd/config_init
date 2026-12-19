@@ -1,5 +1,6 @@
 #!/bin/bash
-
-### This script is called before the user change environment variables in application setting page.
+#
+# fnOS 生命周期占位钩子：应用设置页保存前（config_init）。
+# appcenter 按 cmd/<阶段>_<init|callback> 固定文件名调用，本应用该阶段没有动作。
 
 exit 0

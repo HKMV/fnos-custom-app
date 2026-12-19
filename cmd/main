@@ -2,17 +2,32 @@
 #
 # customIcon 生命周期脚本（统一网关模式）
 #
-# 入口：/app/customIcon  →  网关转发到 ${TRIM_APPDEST}/customIcon.sock
-# 服务：customIcon-gateway 监听该 socket，并把请求转交给原有 index.cgi 执行
+# 入口：/app/customIcon  →  网关监听 ${TRIM_APPDEST}/customIcon.sock
+# 服务：customIcon-gateway 自己处理门户、前端出盘、图标接口与 /p/ 反代（不再依赖 index.cgi）
 #
-# 注意：不再重启 trim_http_cgi.service。老 CGI 通道由系统自己托管，
-# 本应用改为网关后与它无关，重启它反而会把别的应用的注册冲掉。
+# 注意：不再重启 trim_http_cgi.service —— 本应用改为网关后与它无关，
+# 重启它反而会把别的应用的注册冲掉。
 
 GATEWAY_PREFIX="/app/customIcon"
 SOCKET_NAME="customIcon.sock"
+# fnOS 调脚本时会带 TRIM_PKGVAR / TRIM_APPDEST；手工执行没带就退回默认安装布局
+TRIM_PKGVAR="${TRIM_PKGVAR:-/tmp}"
+TRIM_APPDEST="${TRIM_APPDEST:-/var/apps/customIcon/target}"
 PID_FILE="${TRIM_PKGVAR}/app.pid"
 LOG_FILE="${TRIM_PKGVAR}/app.log"
 MAX_LOG_BYTES=2097152
+
+usage() {
+    cat <<'EOF'
+用法: main {start|stop|restart|status|log|fix}
+  start    拉起网关（已在跑则不动）
+  stop     停网关并清理 pid / socket
+  restart  stop + start
+  status   查是否在跑；没跑会顺手拉起一次
+  log      最近 100 行日志
+  fix      规整 app_service 里的历史图标地址（-normalize-once）
+EOF
+}
 
 log_msg() {
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $*" >> "$LOG_FILE" 2>/dev/null
@@ -109,6 +124,15 @@ stop)
     stop_app
     exit 0
     ;;
+restart)
+    stop_app
+    start_app
+    exit $?
+    ;;
+help|-h|--help)
+    usage
+    exit 0
+    ;;
 status)
     if is_running; then
         exit 0
@@ -119,7 +143,8 @@ status)
     if is_running; then
         exit 0
     fi
-    exit 1
+    # fnOS 约定：status 运行返回 0、未运行返回 3
+    exit 3
     ;;
 log)
     [ -f "$LOG_FILE" ] && tail -n 100 "$LOG_FILE"
@@ -135,6 +160,7 @@ fix)
     exit $?
     ;;
 *)
+    usage >&2
     exit 1
     ;;
 esac
