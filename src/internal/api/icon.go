@@ -14,6 +14,33 @@ import (
 // maxIconWrite 是写入图标文件的大小上限（前端已经把图压到 256×256，这里只防离谱输入）。
 const maxIconWrite = 8 << 20
 
+// iconForAPI 把库里出现过的各种 icon 形态统一成接口/前端要的 "images/<file>"：
+//
+//	ui/images/x.png                                         （本应用自己写的）
+//	images/x.png                                            （老 index.cgi 留下的）
+//	/app-center-static/serviceicon/customIcon/ui/images/x.png（fnOS 自己的形态）
+//
+// 只保留文件名再拼 images/：老行带完整静态路径时，前端/门户拿去配 /images/* 路由
+// 会 404，iconBase64 也读不到文件 —— 编辑页因此变成「没图标」，再保存一次就把用户的
+// 图标覆盖成默认图（真机复现：开关「显示在 NAS 桌面」保存后图标变 default）。
+func iconForAPI(icon string) string {
+	ic := strings.TrimSpace(icon)
+	if ic == "" {
+		return ""
+	}
+	lower := strings.ToLower(ic)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "data:") {
+		return ic
+	}
+	if i := strings.LastIndexByte(ic, '/'); i >= 0 {
+		ic = ic[i+1:]
+	}
+	if ic == "" || ic == "." || ic == ".." {
+		return ""
+	}
+	return "images/" + ic
+}
+
 // iconDataURL 把 "images/<file>" 读成 data URL；文件不在就回空串（前端会退回占位首字母）。
 func (a *API) iconDataURL(icon string) string {
 	name := strings.TrimPrefix(strings.TrimSpace(icon), "images/")

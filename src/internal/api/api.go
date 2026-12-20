@@ -372,7 +372,7 @@ func (a *API) present(r Row, single bool) map[string]any {
 	if strings.TrimSpace(control) == "" {
 		control = DefaultControlJSON
 	}
-	icon := strings.TrimPrefix(strings.TrimSpace(r.Icon), "ui/")
+	icon := iconForAPI(r.Icon)
 	return map[string]any{
 		"id":           r.ID,
 		"app_id":       r.AppID,

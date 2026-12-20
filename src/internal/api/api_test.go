@@ -368,3 +368,32 @@ func TestValidateName(t *testing.T) {
 		}
 	}
 }
+
+// 老数据里的 icon 有三种形态（ui/images/x.png / images/x.png /
+// /app-center-static/serviceicon/customIcon/ui/images/x.png），接口一律给 images/x.png；
+// 否则前端配 /images/* 路由会 404，编辑页 iconBase64 也是空的，保存一次就把图标冲掉。
+func TestPresentLegacyIconPaths(t *testing.T) {
+	a, _ := newTestAPI(t, Hooks{})
+	if err := os.WriteFile(filepath.Join(a.cfg.ImagesDir, "demo.png"), []byte("PNG-DATA"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{
+		"ui/images/demo.png",
+		"images/demo.png",
+		"/app-center-static/serviceicon/customIcon/ui/images/demo.png",
+	} {
+		if got := iconForAPI(raw); got != "images/demo.png" {
+			t.Fatalf("iconForAPI(%q)=%q，期望 images/demo.png", raw, got)
+		}
+		m := a.present(Row{ServiceName: "customIcon.demo", Title: "演示", Icon: raw}, false)
+		if m["icon"] != "images/demo.png" {
+			t.Fatalf("present(%q) icon=%v，期望 images/demo.png", raw, m["icon"])
+		}
+		if b64, _ := m["iconBase64"].(string); !strings.HasPrefix(b64, "data:image/png;base64,") {
+			t.Fatalf("present(%q) iconBase64=%q，应能读到图片文件", raw, b64)
+		}
+	}
+	if got := iconForAPI("  "); got != "" {
+		t.Fatalf("空 icon 应返回空串，得到 %q", got)
+	}
+}

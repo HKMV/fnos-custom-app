@@ -10,6 +10,46 @@ import (
 	"github.com/HKMV/fnos-custom-app/internal/db"
 )
 
+// AppName 是本应用在 fnOS 里的应用名（service_name 前缀、静态图标路由都用它）。
+const AppName = "customIcon"
+
+// StaticIconPrefix 是 fnOS 给应用静态资源用的路由前缀：
+// /app-center-static/serviceicon/<app>/ 映射到 ${TRIM_APPDEST}/ 下。
+func StaticIconPrefix() string {
+	return "/app-center-static/serviceicon/" + AppName + "/"
+}
+
+// EntryIcon 把各种图标取值归一成 trim_sac.entry.icon 要的形态：
+//
+//	/app-center-static/serviceicon/customIcon/ui/images/<file>
+//
+// 真机证据（2026-12-10 的 trim_sac.entry 转储）：原 index.cgi 写进去的就是这个完整
+// 静态路径；桌面端把它当 URL 用（桌面 JS：icon: `${e.icon}?size=256`）。
+// 3.0.0~3.0.2 的 InstallEntry 直接把库里 app_service 的 "ui/images/x.png" 原样写进
+// entry.icon —— 桌面拼出来是 http://<nas>:5666/ui/images/x.png → 404，
+// 于是「关掉再打开『显示在 NAS 桌面』」后桌面上的图标不对。这里统一补齐前缀。
+func EntryIcon(icon string) string {
+	ic := strings.TrimSpace(icon)
+	if ic == "" {
+		return ""
+	}
+	pre := StaticIconPrefix()
+	switch {
+	case strings.HasPrefix(ic, pre), strings.HasPrefix(ic, "/app-center-static/"):
+		return ic
+	case strings.HasPrefix(ic, "ui/"):
+		return pre + ic
+	case strings.HasPrefix(ic, "/ui/"):
+		return pre + strings.TrimPrefix(ic, "/")
+	case strings.HasPrefix(ic, "images/"):
+		return pre + "ui/" + ic
+	case strings.HasPrefix(ic, "/images/"):
+		return pre + "ui/" + strings.TrimPrefix(ic, "/")
+	default:
+		return ic
+	}
+}
+
 // entryInsertSQL 拼「装一条系统图标」的 insert。
 //
 // 真实 fnOS 的 entry 表比已知的列多得多（source / state / gateway_* …），而且有
@@ -23,7 +63,7 @@ func (s *Store) EntryInsertSQL(name, title, icon, full string) (string, error) {
 	over := map[string]string{
 		"service_name":   db.SQLLit(name),
 		"title":          EntryTitleSQL(title),
-		"icon":           db.SQLLit(icon),
+		"icon":           db.SQLLit(EntryIcon(icon)),
 		"url":            "jsonb_build_object('path', " + db.SQLLit(full) + ")",
 		"open_type":      db.SQLLit("iframe"),
 		"is_admin":       "false",

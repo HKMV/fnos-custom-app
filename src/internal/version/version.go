@@ -5,7 +5,7 @@ package version
 import "strings"
 
 // Version 带 -gateway 构建标记：写进 health 与日志，和打包校验对齐。
-const Version = "3.0.2-gateway"
+const Version = "3.0.3-gateway"
 
 // AppVersion 是给人看的版本号（去掉 -gateway 构建标记）。
 func AppVersion() string {

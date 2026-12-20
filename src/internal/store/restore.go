@@ -161,6 +161,14 @@ func entryLits(ents []map[string]any) []map[string]string {
 				}
 				continue
 			}
+			if k == "icon" {
+				// 仓里的 icon 可能是 3.0.x 写坏的相对路径（ui/images/x.png）或更老的
+				// images/x.png：桌面端把 entry.icon 直接当 URL 用，必须是完整静态路径
+				if str, ok := v.(string); ok && strings.TrimSpace(str) != "" {
+					m[k] = db.SQLLit(EntryIcon(str))
+				}
+				continue
+			}
 			if k == "title" {
 				// 老快照里的 title 可能是裸文本（没 JSON 引号），统一补成 "名称"，
 				// 否则恢复回去又会把 sac 的 getEntryList 打挂（invalid character 'm'）

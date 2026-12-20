@@ -182,4 +182,30 @@ func TestEntryLits(t *testing.T) {
 	if !strings.HasSuffix(m["url"], "::jsonb") {
 		t.Fatalf("url 要加 ::jsonb: %q", m["url"])
 	}
+	// 桌面端把 entry.icon 直接当 URL，仓里的相对路径补回时要带完整静态前缀
+	if m["icon"] != "'/app-center-static/serviceicon/customIcon/ui/images/magpie.png'" {
+		t.Fatalf("icon 要补成完整静态路径: %q", m["icon"])
+	}
+}
+
+// entry.icon 的三种历史形态都要归一成 fnOS 桌面能直接当 URL 的完整静态路径。
+func TestEntryIcon(t *testing.T) {
+	const want = "/app-center-static/serviceicon/customIcon/ui/images/x.png"
+	for _, in := range []string{
+		"ui/images/x.png",
+		"/ui/images/x.png",
+		"images/x.png",
+		"/images/x.png",
+		want,
+	} {
+		if got := EntryIcon(in); got != want {
+			t.Fatalf("EntryIcon(%q)=%q，期望 %q", in, got, want)
+		}
+	}
+	if got := EntryIcon(""); got != "" {
+		t.Fatalf("空值保持空，得到 %q", got)
+	}
+	if got := EntryIcon("http://example.com/a.png"); got != "http://example.com/a.png" {
+		t.Fatalf("外链不动，得到 %q", got)
+	}
 }

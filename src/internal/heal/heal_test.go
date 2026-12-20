@@ -218,6 +218,30 @@ func TestHealEntryTitleSQL(t *testing.T) {
 	}
 }
 
+// 2026-12-20 真机：桌面端把 trim_sac.entry.icon 直接当图片 URL（`${icon}?size=256`），
+// 3.0.0~3.0.2 写的是库里的 ui/images/x.png → 请求 /ui/images/x.png 404 → 桌面图标不对。
+func TestHealEntryIconSQL(t *testing.T) {
+	q := healEntryIconSQL("customIcon")
+	for _, want := range []string{
+		"update entry set icon = case",
+		"when icon like '/app-center-static/serviceicon/customIcon/%' then icon",
+		"when icon like 'ui/%' then '/app-center-static/serviceicon/customIcon/' || icon",
+		"when icon like 'images/%' then '/app-center-static/serviceicon/customIcon/ui/' || icon",
+		"service_name like 'customIcon.%'",
+		"service_name <> 'customIcon.Application'",
+		`coalesce(icon, '') <> ''`,
+		"icon not like '/app-center-static/serviceicon/customIcon/%'",
+	} {
+		if !strings.Contains(q, want) {
+			t.Fatalf("缺少 %q：%s", want, q)
+		}
+	}
+	// 写入路径（InstallEntry / 快照补回）用同一个口径
+	if got := store.EntryIcon("ui/images/x.png"); got != "/app-center-static/serviceicon/customIcon/ui/images/x.png" {
+		t.Fatalf("EntryIcon = %s", got)
+	}
+}
+
 // 2026-12-19 真机：trim_sac.entry 里除了 customIcon.magpie 还有一行 service_name='magpie'
 // （title 裸文本、full_url=/app/customIcon/p/3430/），它不合 <app>.<entry> 命名却仍被
 // getEntryList 遍历到 → 整个桌面列表接口挂掉。清理条件只认「没有 customIcon. 前缀」且

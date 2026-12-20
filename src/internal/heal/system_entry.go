@@ -111,6 +111,9 @@ func (h *Healer) InstallEntry(wr InstallRequest) (string, error) {
 	if title == "" {
 		title = name
 	}
+	// 桌面端把 entry.icon 直接当图片 URL（`${icon}?size=256`），必须写完整静态路径；
+	// 库里 app_service.icon 是 ui/images/x.png，直接写进 entry 会变成 404 的裂图。
+	icon = store.EntryIcon(icon)
 	if full == "" || !strings.HasPrefix(full, "/") {
 		// 连端口都没有，给不出可点的入口
 		return "", fmt.Errorf("%s 没有端口，拼不出中继地址", name)

@@ -186,6 +186,30 @@ func healEntryTitleSQL(appName string) string {
 		`  and coalesce(left(title, 1), '') not in ('"', '{', '[')`
 }
 
+// healEntryIconSQL 把已经落库的 entry.icon 补成 fnOS 桌面能直接当 URL 用完整静态路径。
+//
+//	/app-center-static/serviceicon/customIcon/ui/images/<file>
+//
+// 3.0.0~3.0.2 的「显示在 NAS 桌面」开关把 app_service 里的 ui/images/x.png 原样写进
+// entry.icon，桌面取图拼成 /ui/images/x.png → 404，图标显示不对；更早的 index.cgi
+// 还留下过 images/x.png（少 ui/）。这里三种相对形态一起归位，空值保持空（fnOS 会
+// 用应用自身图标兜底）。
+func healEntryIconSQL(appName string) string {
+	pre := "/app-center-static/serviceicon/" + appName + "/"
+	return `update entry set icon = case ` +
+		`when icon like '` + pre + `%' then icon ` +
+		`when icon like 'ui/%' then '` + pre + `' || icon ` +
+		`when icon like '/ui/%' then '` + pre + `' || substr(icon, 2) ` +
+		`when icon like 'images/%' then '` + pre + `ui/' || icon ` +
+		`when icon like '/images/%' then '` + pre + `ui/' || substr(icon, 2) ` +
+		`else icon end, ` +
+		`update_time = now() ` +
+		`where service_name like '` + appName + `.%' ` +
+		`  and service_name <> '` + appName + `.Application' ` +
+		`  and coalesce(icon, '') <> '' ` +
+		`  and icon not like '` + pre + `%'`
+}
+
 // healRogueEntrySQL 清掉没有 app 前缀的重复条目。
 //
 // 真机证据（2026-12-19）：trim_sac.entry 里除了 customIcon.magpie 还留着一行
@@ -437,6 +461,14 @@ func (h *Healer) Run() (string, error) {
 		parts = append(parts, "条目标题补 JSON 引号失败: "+err.Error())
 	} else if s := strings.TrimSpace(out); s != "" && !strings.HasSuffix(s, "UPDATE 0") {
 		parts = append(parts, "条目标题补 JSON 引号: "+strings.ReplaceAll(s, "\n", " "))
+	}
+
+	// 桌面端把 entry.icon 直接当图片 URL 用（`${icon}?size=256`）：相对路径会被拼成
+	// /ui/images/x.png → 404，图标显示不对，这里统一补成完整静态路径。
+	if out, err := db.Run("-d", "trim_sac", "-c", healEntryIconSQL(appName)); err != nil {
+		parts = append(parts, "条目图标路径归一失败: "+err.Error())
+	} else if s := strings.TrimSpace(out); s != "" && !strings.HasSuffix(s, "UPDATE 0") {
+		parts = append(parts, "条目图标路径归一: "+strings.ReplaceAll(s, "\n", " "))
 	}
 
 	appIDRaw, err := db.Run("-d", "appcenter", "-tAc",
