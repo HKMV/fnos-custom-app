@@ -64,6 +64,7 @@
               <th>图标名称</th>
               <th>服务名称</th>
               <th>图标预览</th>
+              <th title="显示在 NAS 桌面 / 手机 App">系统图标</th>
               <th>打开方式</th>
               <th>端口号</th>
               <th>访问路径</th>
@@ -78,6 +79,15 @@
               <td>
                 <img v-if="iconSrc(row)" :src="iconSrc(row)" class="row-icon" alt="" />
                 <span v-else class="row-icon row-icon-ph">{{ letterOf(row.title) }}</span>
+              </td>
+              <td>
+                <span
+                  v-if="installedKnown"
+                  class="tag"
+                  :class="isInstalled(row) ? 'tag-ok' : 'tag-plain'"
+                  :title="isInstalled(row) ? '显示在 NAS 桌面 / 手机 App（已开启）' : '只在门户显示，不占系统桌面'"
+                >{{ isInstalled(row) ? '显示' : '不显示' }}</span>
+                <span v-else class="text-fg3" title="读取系统图标状态失败">—</span>
               </td>
               <td>{{ openModeText(row) }}</td>
               <td>
@@ -132,6 +142,15 @@
             </div>
           </div>
           <dl class="item-rows">
+            <div class="item-row">
+              <dt>系统图标</dt>
+              <dd>
+                <span v-if="installedKnown" class="tag" :class="isInstalled(row) ? 'tag-ok' : 'tag-plain'">
+                  {{ isInstalled(row) ? '显示在 NAS 桌面 / 手机 App' : '仅门户显示' }}
+                </span>
+                <span v-else class="text-fg3">—</span>
+              </dd>
+            </div>
             <div class="item-row">
               <dt>打开方式</dt>
               <dd>{{ openModeText(row) }}</dd>
@@ -257,6 +276,20 @@ const emptyHint = ref('')
 
 const pwOpen = ref(false)
 
+// 哪些条目已经装进 trim_sac.entry（= 显示在 NAS 桌面 / 手机 App）：
+// 和编辑页同一个来源 __portal/installed；读不到就显示「—」，不能假报成未开启
+const installedNames = ref(new Set())
+const installedKnown = ref(false)
+
+function fullService(name) {
+  const s = String(name || '')
+  return s.startsWith('customIcon.') ? s : 'customIcon.' + s
+}
+
+function isInstalled(row) {
+  return installedNames.value.has(fullService(row.service_name))
+}
+
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
 const emptyFromFilter = computed(() => !!(applied.service_name || applied.title))
 
@@ -316,12 +349,22 @@ function pathOfRow(row) {
 async function load() {
   loading.value = true
   try {
-    const j = await api.icons({
-      page: page.value,
-      pageSize: pageSize.value,
-      service_name: applied.service_name,
-      title: applied.title,
-    })
+    const [j, ins] = await Promise.all([
+      api.icons({
+        page: page.value,
+        pageSize: pageSize.value,
+        service_name: applied.service_name,
+        title: applied.title,
+      }),
+      api.installed().catch(() => null),
+    ])
+    if (ins && Array.isArray(ins.names)) {
+      installedNames.value = new Set(ins.names)
+      installedKnown.value = true
+    } else {
+      installedNames.value = new Set()
+      installedKnown.value = false
+    }
     rows.value = (j && j.data) || []
     total.value = Number((j && j.total) || 0)
     if (!rows.value.length && total.value > 0 && page.value > 1) {

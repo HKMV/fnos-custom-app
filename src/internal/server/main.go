@@ -15,6 +15,7 @@ import (
 
 	"github.com/HKMV/fnos-custom-app/internal/config"
 	"github.com/HKMV/fnos-custom-app/internal/portal"
+	"github.com/HKMV/fnos-custom-app/internal/safe"
 	"github.com/HKMV/fnos-custom-app/internal/version"
 )
 
@@ -108,11 +109,11 @@ func Main() {
 		ReadHeaderTimeout: 30 * time.Second,
 	}
 	if ln != nil {
-		go func() {
+		safe.Go("unix socket 服务", func() {
 			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Fatalf("socket 服务退出: %v", err)
 			}
-		}()
+		})
 	}
 
 	if cfg.Listen != "" {
@@ -123,32 +124,32 @@ func Main() {
 		}
 		log.Printf("已监听 %s:%s（调试）", network, addr)
 		srv2 := &http.Server{Handler: s, ReadHeaderTimeout: 30 * time.Second}
-		go func() {
+		safe.Go("调试监听服务", func() {
 			if err := srv2.Serve(ln2); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				log.Fatalf("调试监听退出: %v", err)
 			}
-		}()
+		})
 	}
 
 	if s.cfg.Normalize {
-		go func() {
+		safe.Go("启动时规整", func() {
 			if res, err := s.heal.Normalize(); err != nil {
 				log.Printf("启动时规整 app_service 失败（不影响运行）: %v", err)
 			} else if strings.TrimSpace(res) != "" {
 				log.Printf("启动时规整 app_service: %s", strings.ReplaceAll(strings.TrimSpace(res), "\n", " | "))
 			}
-		}()
+		})
 	}
 
 	// 升级会把 app_service 与 entry 丢成空壳——这是灾备，跟「自愈」开关无关：
 	// 每次启动都拿「图标仓」和库对一次账（幂等，缺的补回、新的并进仓）。
-	go func() {
+	safe.Go("启动时对账", func() {
 		if res, err := s.store.Reconcile("启动时"); err != nil {
 			log.Printf("启动时对账图标仓失败（不影响运行）: %v", err)
 		} else if res != "" {
 			log.Printf("启动时对账图标仓: %s", res)
 		}
-	}()
+	})
 
 	// 自愈：appcenter 升级时会按 ui/config 重建 app_service，用户自建的图标行被清掉，
 	// 页面列表就「暂无数据」。这里按 trim_sac.entry 定时补回，并给路径型条目补网关映射。

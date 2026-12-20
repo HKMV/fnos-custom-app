@@ -1,7 +1,7 @@
 # customIcon — fnOS 扩展图标管理（增强分支）
 
 ![fnOS](https://img.shields.io/badge/fnOS-%3E%3D1.1.3100-008000)
-![version](https://img.shields.io/badge/version-3.0.3-green)
+![version](https://img.shields.io/badge/version-3.0.4-green)
 ![license](https://img.shields.io/badge/license-MIT-purple)
 
 用于自定义生成第三方应用、docker 应用及外部链接的图标快捷方式，兼容 App、http 与 https 访问。
@@ -236,12 +236,13 @@ src/                                   Go 源码（module github.com/HKMV/fnos-c
     ├── portal/                        门户层：密码、cookie、访问方式判定、返回门户悬浮按钮
     ├── api/                           原生图标接口（store 接口 + PgStore(psql) + MemoryStore、图标文件读写）
     ├── proxy/                         /p/<端口>/ 子路径反向代理、shim 注入、保存时抓图标（FillIcon）
+    ├── safe/                          后台 goroutine 的 recover 兜底：panic 只记日志+栈，不带崩网关进程
     └── server/                        HTTP 路由、前端出盘（web.go）、门户接口、健康检查与诊断、写后置动作
 app/                                   进包的运行目录（app.tgz 只打 web/ 与 ui/）
 ├── web/                               前端构建产物（portal.html / admin.html / assets/* / favicon.svg）
 └── ui/                                customIcon-gateway（网关）+ images/ + config
 cmd/                                   fnOS 生命周期脚本（bash；文件名是 appcenter 的调用协议，必须留在顶层）：
-  main                                 start / stop / restart / status / log / fix
+  main                                 start / stop / restart / status / log / fix（进程内还有 __supervise 守护模式，见下）
   install_callback / upgrade_callback  装完、升级后恢复桌面条目状态并修正历史数据形态
   *_init / uninstall_* / config_*      6 个占位钩子（该阶段无动作，统一 no-op）
   lib/common.sh                        install/upgrade 回调共用的连库与条目状态恢复
@@ -260,6 +261,16 @@ tools/
 
 数据流：`浏览器 → 系统网关 → unix socket → customIcon-gateway →（门户鉴权 / 前端出盘 / 原生图标接口 internal/api）→ PostgreSQL`，
 `/p/<端口>/` 走 `src/internal/proxy` 直连应用端口。持久数据只有两处：`TRIM_PKGVAR` 下的图标仓/门户密码，以及库里的图片快照表。
+
+## 进程守护（崩溃自动重启）
+
+`cmd/main start` 先拉起一个 bash 守护循环（`cmd/main __supervise`，`setsid` 脱离调用方的进程组），再由它反复拉起 `customIcon-gateway`：
+
+- 网关意外退出（panic / 被杀 / OOM）→ 日志记一行 `守护：网关 pid N 意外退出（code=...，存活 Ns），2 秒后自动重启` 并立刻重新拉起，界面重新打开就能用；
+- `cmd/main stop` → 先立停止标记（`$TRIM_PKGVAR/gateway.stop`）再收掉守护和网关，守护不会把它拉回来（`start` 会清掉标记）；
+- pid 文件：`supervisor.pid`（与 `app.pid` 同值，守护）、`gateway.pid`（当前网关进程）；旧版本遗留的「`app.pid` 直接是网关」在 `start` / `stop` 里也认得出来，会被收编成带守护的形态；
+- 后台 goroutine（写后置动作、周期自愈、启动对账）统一走 `src/internal/safe`：panic 只记 `panic 已拦截（xxx）: ...` 和调用栈，不再把整个进程带崩；
+- 排障：`bash /var/apps/customIcon/cmd/main log | tail -n 50` —— 崩溃栈（`panic:` / `signal SIGSEGV` / `fatal error:`）和守护的重启记录都落在同一份 `app.log`。
 
 ## 构建
 
@@ -314,6 +325,7 @@ GW_HOST=127.0.0.1 GW_PORT=18080 APP_PORT=18081 node tools/verify/verify-proxy-do
 
 | 版本 | 主题 |
 | --- | --- |
+| **3.0.4** | **网关崩溃自动重启 + 后台 panic 兜底 + 列表显示「系统图标」开关**：① 后台 goroutine 里的 panic 会把整个网关进程带崩（Go 只在 net/http 请求处理器里自动 recover），socket 没人接之后 fnOS 的应用窗口只剩一行 `Not Found` → 新增 `src/internal/safe`（`Do` / `Go` / `Recover`），`afterWrite`、`reload`、启动规整与对账、socket 服务、周期自愈每轮全部套 recover，panic 只记 `panic 已拦截（…）` + 调用栈到 `app.log`；② `cmd/main` 加 bash 守护循环（`__supervise`，`setsid` 脱离调用方进程组；`supervisor.pid` / `app.pid` 是守护、`gateway.pid` 是网关）：网关意外退出（panic / 被杀 / OOM）2 秒后自动拉起，`stop` 先立 `gateway.stop` 标记不会被拉回，并发 `start` 只留一个守护，旧版「`app.pid` 就是网关」的遗留进程与孤儿网关会被收编；③ 管理列表新增「系统图标」列（宽屏表格 `显示` / `不显示` 标签、移动端卡片一行），数据来自 `__portal/installed`，新增 `style.css` `.tag-ok` |
 | **3.0.3** | **「显示在 NAS 桌面」图标不对（entry.icon 路径口径）**：① 桌面端把 `trim_sac.entry.icon` 直接当图片 URL 用（桌面 JS `icon: `${e.icon}?size=256``），真机 entry 行里是完整静态路径 `/app-center-static/serviceicon/customIcon/ui/images/<file>`；3.0.0~3.0.2 的 `InstallEntry` 把库里 `app_service.icon`（`ui/images/<file>`）原样写进 entry，桌面请求 `/ui/images/<file>?size=256` → 404，于是关掉再打开开关后图标不对 → 新增 `store.EntryIcon` 统一把 `ui/images/…`、老 `images/…`、完整路径归一成完整静态路径，`InstallEntry` / 快照补回 / `EntryInsertSQL` 全部走它；新增 `healEntryIconSQL`，每次自愈把已写坏的 entry 行补成完整路径（升级后旧行自动修好）；② 老库里 `app_service.icon` 是完整静态路径时 `api.present` 不认识（只 `TrimPrefix("ui/")`），接口给出的 icon 落到 `/images/*` 之外、`iconBase64` 读不到文件，编辑页变成「没图标」，再保存一次就把用户图标冲成默认 `icon_256.png` → 新增 `iconForAPI`，三种形态都归成 `images/<file>` 并正常给出 `iconBase64` |
 | **3.0.2** | **升级不丢图标（非 PNG 图标 + 还原截断）+ 门户不受管理登录控制**：① 「按访问地址自动取图标」抓到的 favicon 是 `.ico/.svg/.jpg/.gif/.webp`，而 `heal.imageFileNameOK` 只认 `.png`，这类图标从不进 `customicon_image_bak`，升级整包覆盖 `ui/images` 后补不回来 → 快照/还原放开 `png/jpg/jpeg/gif/webp/svg/ico`（仍拦路径分隔符与 `..`）；② 还原出来的图被截成 ≤57 字节：Postgres `encode(bytea,'base64')` 按 76 字符折行，`parseImageDump` 只读第一行，且启动「还原 → 快照」会把截断后的文件回写覆盖唯一备份 → SQL 改 `replace(encode(data,'base64'), E'\n', '')`，解析器把续行拼回再解码；③ 门户去掉 `if_admin` 未登录过滤，应用入口不再受管理登录控制（`if_admin` 只影响 fnOS 桌面/应用中心口径） |
 | **3.0.1** | **「显示在 NAS 桌面」开关修复 + 删图标不再复活**：编辑页开关回显永远为关（表单里是短名 `xxx`，`__portal/installed` 给的是全名 `customIcon.xxx`，`syncInstall` 没补前缀）；删图标后 entry / app_service 行会复活（`AfterDelete` 先 `Rebuild` 再异步摘 entry，重建的仓把刚删的 entry 写进快照，随后的自愈照快照补回 —— 改成同步顺序：记墓碑 → 摘 entry → 重建仓）；图标仓合并写复活（`Store` 加墓碑 `deadSvc`/`deadEnt`，`mergeSnapshot`、`restoreMissing` 跳过墓碑，`Revive` 在保存/重新打开开关时解除，`DumpEntries` 改返回 `(rows, ok)` 区分读失败与读到空）；服务名放开连字符（`clash-party` 这类老数据，前后端校验与提示同步）；`EntryTitleSQL` 多态报错改用 `to_json('x'::text)::text` |

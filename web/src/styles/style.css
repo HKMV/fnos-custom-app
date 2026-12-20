@@ -337,6 +337,12 @@ textarea {
   border-color: var(--ci-border);
 }
 
+.tag-ok {
+  background: var(--ci-ok-soft);
+  color: var(--ci-ok);
+  border-color: var(--ci-ok-border);
+}
+
 .hint {
   color: var(--ci-text-3);
   font-size: 12.5px;

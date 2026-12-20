@@ -13,6 +13,7 @@ import (
 	"github.com/HKMV/fnos-custom-app/internal/heal"
 	"github.com/HKMV/fnos-custom-app/internal/portal"
 	"github.com/HKMV/fnos-custom-app/internal/proxy"
+	"github.com/HKMV/fnos-custom-app/internal/safe"
 	"github.com/HKMV/fnos-custom-app/internal/store"
 	"github.com/HKMV/fnos-custom-app/internal/version"
 )
@@ -45,7 +46,7 @@ func NewWithStore(cfg config.Config, st api.Store) *Server {
 	}
 	s.api = api.New(cfg, st, api.Hooks{
 		AfterList:  s.store.MaybeSave,
-		AfterWrite: func(info api.WriteInfo) { go s.afterWrite(info) },
+		AfterWrite: func(info api.WriteInfo) { safe.Go("afterWrite", func() { s.afterWrite(info) }) },
 		AfterDelete: func(name string) {
 			// 删图标：全部同步做完再回 200。
 			//   1) 记墓碑 —— 仓只合并不缩水，没墓碑的话紧接着一次合并写/自愈对账
@@ -61,7 +62,7 @@ func NewWithStore(cfg config.Config, st api.Store) *Server {
 			}
 		},
 		FillIcon: proxy.FillIcon,
-		Restart:  func() { go s.reload() },
+		Restart:  func() { safe.Go("reload", s.reload) },
 	})
 	return s
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/HKMV/fnos-custom-app/internal/config"
 	"github.com/HKMV/fnos-custom-app/internal/db"
 	"github.com/HKMV/fnos-custom-app/internal/iconurl"
+	"github.com/HKMV/fnos-custom-app/internal/safe"
 	"github.com/HKMV/fnos-custom-app/internal/store"
 )
 
@@ -620,9 +621,12 @@ func (h *Healer) Run() (string, error) {
 	return strings.Join(parts, " | "), nil
 }
 
-// Start 启动时补一次，之后每 interval 补一次；只在需要时写库。
+// Start 启动时补一次，之后每 interval 补一次；只在需要时写脏库。
+//
+// 每轮都套一层 safe.Do：自愈是后台 goroutine，里面 panic 不能把网关进程带崩；
+// 也不能让一次 panic 把定时循环带走（所以 recover 放在每轮里，不在整个循环外面）。
 func (h *Healer) Start(interval time.Duration) {
-	run := func(tag string) {
+	once := func(tag string) {
 		h.healCount.Add(1)
 		res, err := h.Run()
 		h.mu.Lock()
@@ -646,18 +650,19 @@ func (h *Healer) Start(interval time.Duration) {
 			log.Printf("%s自愈: %s", tag, res)
 		}
 	}
+	run := func(tag string) { safe.Do(tag+"自愈", func() { once(tag) }) }
 
-	go run("启动时")
+	safe.Go("启动时自愈", func() { run("启动时") })
 	if interval <= 0 {
 		return
 	}
-	go func() {
+	safe.Go("周期自愈", func() {
 		t := time.NewTicker(interval)
 		defer t.Stop()
 		for range t.C {
 			run("周期")
 		}
-	}()
+	})
 }
 
 // NormStatus / HealStatus / ImageStatus 给 /__gateway/health 与诊断接口用。

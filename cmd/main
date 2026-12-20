@@ -1,9 +1,15 @@
 #!/bin/bash
 #
-# customIcon 生命周期脚本（统一网关模式）
+# customIcon 生命周期脚本（统一网关模式 + 崩溃自动重启）
 #
 # 入口：/app/customIcon  →  网关监听 ${TRIM_APPDEST}/customIcon.sock
 # 服务：customIcon-gateway 自己处理门户、前端出盘、图标接口与 /p/ 反代（不再依赖 index.cgi）
+#
+# 进程结构：`start` 拉起一个守护循环（本脚本的 __supervise 模式），由它反复拉起网关：
+#   - 网关意外退出（panic / 被杀 / OOM）→ 记一行日志，${RESTART_DELAY} 秒后自动拉起
+#   - `stop` → 先立停止标记，再收掉守护和网关，不会被守护又拉回来
+#   - 守护自己的 pid 写 supervisor.pid 与 app.pid，网关的 pid 写 gateway.pid
+# 之前没有这层守护：网关一退出就只剩 fnOS 应用窗口里一行 Not Found，只能卸载重装或重启应用。
 #
 # 注意：不再重启 trim_http_cgi.service —— 本应用改为网关后与它无关，
 # 重启它反而会把别的应用的注册冲掉。
@@ -13,15 +19,20 @@ SOCKET_NAME="customIcon.sock"
 # fnOS 调脚本时会带 TRIM_PKGVAR / TRIM_APPDEST；手工执行没带就退回默认安装布局
 TRIM_PKGVAR="${TRIM_PKGVAR:-/tmp}"
 TRIM_APPDEST="${TRIM_APPDEST:-/var/apps/customIcon/target}"
-PID_FILE="${TRIM_PKGVAR}/app.pid"
+PID_FILE="${TRIM_PKGVAR}/app.pid"            # 守护循环 pid（旧版本里是网关自己的 pid）
+SUP_PID_FILE="${TRIM_PKGVAR}/supervisor.pid" # 守护循环 pid（用来区分「有守护」和「旧版本遗留网关」）
+GW_PID_FILE="${TRIM_PKGVAR}/gateway.pid"     # 网关进程 pid（守护每次拉起都会更新）
+STOP_FILE="${TRIM_PKGVAR}/gateway.stop"      # 存在 = 已下令停止，守护不许再拉起
 LOG_FILE="${TRIM_PKGVAR}/app.log"
 MAX_LOG_BYTES=2097152
+RESTART_DELAY=2
+SELF="$(cd "$(dirname "$0")" 2>/dev/null && pwd)/$(basename "$0")"
 
 usage() {
     cat <<'EOF'
 用法: main {start|stop|restart|status|log|fix}
-  start    拉起网关（已在跑则不动）
-  stop     停网关并清理 pid / socket
+  start    拉起守护（已带守护在跑则不动；网关死了由守护自动拉起）
+  stop     停守护和网关，清理 pid / socket
   restart  stop + start
   status   查是否在跑；没跑会顺手拉起一次
   log      最近 100 行日志
@@ -46,13 +57,45 @@ resolve_bin() {
     return 1
 }
 
-is_running() {
-    [ -f "$PID_FILE" ] || return 1
-    local pid
-    pid="$(head -n 1 "$PID_FILE" 2>/dev/null | tr -d '[:space:]')"
-    [ -n "$pid" ] || return 1
-    kill -0 "$pid" 2>/dev/null || return 1
-    RUNNING_PID="$pid"
+read_pid() {
+    [ -f "$1" ] || return 0
+    head -n 1 "$1" 2>/dev/null | tr -d '[:space:]'
+}
+
+# is_alive <pidfile>：文件里的 pid 还活着 → 返回 0，并把 pid 放进 ALIVE_PID
+is_alive() {
+    local p
+    p="$(read_pid "$1")"
+    [ -n "$p" ] || return 1
+    kill -0 "$p" 2>/dev/null || return 1
+    ALIVE_PID="$p"
+    return 0
+}
+
+# 守护循环在跑（网关本身可能正处在重启间隔里）
+sup_running() {
+    is_alive "$SUP_PID_FILE"
+}
+
+# 任意一个进程（守护 / 网关 / 旧的未托管网关）还活着
+any_running() {
+    sup_running && return 0
+    is_alive "$GW_PID_FILE" && return 0
+    # 旧版本布局：app.pid 直接是网关的 pid，没有 supervisor.pid / gateway.pid
+    is_alive "$PID_FILE" && return 0
+    return 1
+}
+
+kill_pid() {
+    local p="$1" i
+    [ -n "$p" ] || return 0
+    kill -0 "$p" 2>/dev/null || return 0
+    kill "$p" 2>/dev/null
+    for ((i = 0; i < 30; i++)); do
+        kill -0 "$p" 2>/dev/null || return 0
+        sleep 0.1
+    done
+    kill -9 "$p" 2>/dev/null
     return 0
 }
 
@@ -66,8 +109,66 @@ trim_log() {
     return 0
 }
 
+# supervise_loop 是守护本体：拉起网关、等它退出、判断是不是被要求停止，否则重新拉起。
+supervise_loop() {
+    # 并发保护：连着两次 start 可能同时拉起两个守护，只留先到的那个
+    local other
+    other="$(read_pid "$SUP_PID_FILE")"
+    if [ -n "$other" ] && [ "$other" != "$$" ] && kill -0 "$other" 2>/dev/null; then
+        log_msg "守护：已有守护在跑（pid ${other}），本次启动退出"
+        exit 0
+    fi
+    echo "$$" > "$SUP_PID_FILE"
+    echo "$$" > "$PID_FILE"
+    rm -f "$STOP_FILE"
+    # 上一任守护被强杀会留下孤儿网关：先收掉，别让两个网关抢同一个 socket
+    if is_alive "$GW_PID_FILE"; then
+        log_msg "守护：收掉遗留的网关进程 pid ${ALIVE_PID}"
+        kill_pid "$ALIVE_PID"
+    fi
+    log_msg "守护启动（pid $$，TRIM_APPDEST=${TRIM_APPDEST}）"
+
+    local child rc started now
+    while :; do
+        if [ -f "$STOP_FILE" ]; then
+            log_msg "守护退出（有停止标记）"
+            exit 0
+        fi
+        if ! resolve_bin; then
+            log_msg "守护：未找到 customIcon-gateway（TRIM_APPDEST=${TRIM_APPDEST}），5 秒后重试"
+            sleep 5
+            continue
+        fi
+
+        chmod +x "$BIN" 2>/dev/null
+        trim_log
+        rm -f "${TRIM_APPDEST}/${SOCKET_NAME}" "${TRIM_APPDEST}/${SOCKET_NAME}.lock" 2>/dev/null
+
+        TRIM_APPDEST="${TRIM_APPDEST}" \
+        CUSTOMICON_SOCK="${TRIM_APPDEST}/${SOCKET_NAME}" \
+        CUSTOMICON_GATEWAY_PREFIX="${GATEWAY_PREFIX}" \
+        "$BIN" >> "$LOG_FILE" 2>&1 &
+        child=$!
+        echo "$child" > "$GW_PID_FILE"
+        started="$(date +%s)"
+
+        wait "$child"
+        rc=$?
+        now="$(date +%s)"
+        rm -f "$GW_PID_FILE"
+
+        if [ -f "$STOP_FILE" ]; then
+            log_msg "守护：收到停止标记，网关 pid ${child} 已退出，守护结束"
+            exit 0
+        fi
+        log_msg "守护：网关 pid ${child} 意外退出（code=${rc}，存活 $((now - started))s），${RESTART_DELAY} 秒后自动重启"
+        sleep "$RESTART_DELAY"
+    done
+}
+
 start_app() {
-    if is_running; then
+    # 已经有守护在跑：等它把网关拉起来就行，别再起第二个
+    if sup_running; then
         return 0
     fi
 
@@ -77,41 +178,66 @@ start_app() {
         return 1
     fi
 
-    chmod +x "$BIN" 2>/dev/null
-    trim_log
-    rm -f "${TRIM_APPDEST}/${SOCKET_NAME}" "${TRIM_APPDEST}/${SOCKET_NAME}.lock" 2>/dev/null
-
-    log_msg "start: $BIN  prefix=${GATEWAY_PREFIX}  socket=${TRIM_APPDEST}/${SOCKET_NAME}"
-    TRIM_APPDEST="${TRIM_APPDEST}" \
-    CUSTOMICON_SOCK="${TRIM_APPDEST}/${SOCKET_NAME}" \
-    CUSTOMICON_GATEWAY_PREFIX="${GATEWAY_PREFIX}" \
-    nohup "$BIN" >> "$LOG_FILE" 2>&1 &
-    echo $! > "$PID_FILE"
-
-    sleep 1
-    if is_running; then
-        log_msg "started pid ${RUNNING_PID}"
-        return 0
+    # 旧版本遗留的网关（没有守护）：先收掉，统一交给守护管
+    if is_alive "$GW_PID_FILE"; then
+        log_msg "start: 收掉遗留网关 pid ${ALIVE_PID}"
+        kill_pid "$ALIVE_PID"
+    fi
+    if [ ! -f "$SUP_PID_FILE" ] && is_alive "$PID_FILE"; then
+        log_msg "start: 收掉没有守护的旧网关 pid ${ALIVE_PID}"
+        kill_pid "$ALIVE_PID"
     fi
 
-    log_msg "启动后进程立即退出，最近日志见 ${LOG_FILE}"
-    rm -f "$PID_FILE"
+    trim_log
+    rm -f "$STOP_FILE" "$PID_FILE" "$GW_PID_FILE" "${TRIM_APPDEST}/${SOCKET_NAME}" "${TRIM_APPDEST}/${SOCKET_NAME}.lock" 2>/dev/null
+
+    log_msg "start: 拉起守护（prefix=${GATEWAY_PREFIX} socket=${TRIM_APPDEST}/${SOCKET_NAME}）"
+    # setsid：脱离 fnOS 调用的进程组，父进程退出/被杀都不会连带它
+    if command -v setsid >/dev/null 2>&1; then
+        TRIM_PKGVAR="${TRIM_PKGVAR}" TRIM_APPDEST="${TRIM_APPDEST}" \
+        setsid nohup bash "$SELF" __supervise >> "$LOG_FILE" 2>&1 < /dev/null &
+    else
+        TRIM_PKGVAR="${TRIM_PKGVAR}" TRIM_APPDEST="${TRIM_APPDEST}" \
+        nohup bash "$SELF" __supervise >> "$LOG_FILE" 2>&1 < /dev/null &
+    fi
+
+    # 等守护把网关和 socket 挂起来（最多 ~8 秒）
+    local i
+    for ((i = 0; i < 40; i++)); do
+        if [ -S "${TRIM_APPDEST}/${SOCKET_NAME}" ] && is_alive "$GW_PID_FILE"; then
+            log_msg "started 守护 $(read_pid "$SUP_PID_FILE") 网关 $(read_pid "$GW_PID_FILE")"
+            return 0
+        fi
+        sleep 0.2
+    done
+
+    log_msg "启动后网关没有就绪，最近日志见 ${LOG_FILE}"
     [ -n "${TRIM_TEMP_LOGFILE:-}" ] && tail -c 2000 "$LOG_FILE" > "$TRIM_TEMP_LOGFILE"
     return 1
 }
 
 stop_app() {
-    if is_running; then
-        log_msg "stop pid ${RUNNING_PID}"
-        kill "$RUNNING_PID" 2>/dev/null
-        local i
-        for i in 1 2 3 4 5; do
-            kill -0 "$RUNNING_PID" 2>/dev/null || break
-            sleep 1
-        done
-        kill -0 "$RUNNING_PID" 2>/dev/null && kill -9 "$RUNNING_PID" 2>/dev/null
+    # 先立停止标记：守护就算还活着也不会再把网关拉回来
+    : > "$STOP_FILE" 2>/dev/null || touch "$STOP_FILE" 2>/dev/null
+
+    if is_alive "$SUP_PID_FILE"; then
+        log_msg "stop: 停止守护 pid ${ALIVE_PID}"
+        kill_pid "$ALIVE_PID"
     fi
-    rm -f "$PID_FILE" "${TRIM_APPDEST}/${SOCKET_NAME}" 2>/dev/null
+    if is_alive "$GW_PID_FILE"; then
+        log_msg "stop: 停止网关 pid ${ALIVE_PID}"
+        kill_pid "$ALIVE_PID"
+    fi
+    # 旧版本遗留（app.pid 直接是网关，没有守护）也一起收掉
+    if is_alive "$PID_FILE"; then
+        local p="${ALIVE_PID}"
+        if [ "$p" != "$(read_pid "$SUP_PID_FILE")" ] && [ "$p" != "$(read_pid "$GW_PID_FILE")" ]; then
+            log_msg "stop: 停止旧网关 pid ${p}"
+            kill_pid "$p"
+        fi
+    fi
+
+    rm -f "$PID_FILE" "$SUP_PID_FILE" "$GW_PID_FILE" "${TRIM_APPDEST}/${SOCKET_NAME}" "${TRIM_APPDEST}/${SOCKET_NAME}.lock" 2>/dev/null
     return 0
 }
 
@@ -119,6 +245,9 @@ case "$1" in
 start)
     start_app
     exit $?
+    ;;
+__supervise)
+    supervise_loop
     ;;
 stop)
     stop_app
@@ -134,13 +263,13 @@ help|-h|--help)
     exit 0
     ;;
 status)
-    if is_running; then
+    if any_running; then
         exit 0
     fi
     # 系统有时只调用 status，这里补一次拉起
     log_msg "status 发现未运行，尝试自动拉起"
     start_app
-    if is_running; then
+    if any_running; then
         exit 0
     fi
     # fnOS 约定：status 运行返回 0、未运行返回 3
