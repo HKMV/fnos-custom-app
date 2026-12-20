@@ -74,7 +74,8 @@ const tiles = computed(() => {
   const out = []
   for (const r of rows.value) {
     if (!r || !r.title) continue
-    if (String(r.if_admin) === 't' && !authed.value) continue // 管理员专属图标不对未登录者展示
+    // 应用入口（门户）不归管理登录管：不管有没有管理员会话、也不看「仅管理员可见」，
+    // 所有图标都列出来（这个开关只影响 fnOS 自己桌面/应用中心的口径）
     const href = targetOf(r)
     if (!href) continue
     out.push({

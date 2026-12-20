@@ -1,7 +1,7 @@
 # customIcon — fnOS 扩展图标管理（增强分支）
 
 ![fnOS](https://img.shields.io/badge/fnOS-%3E%3D1.1.3100-008000)
-![version](https://img.shields.io/badge/version-3.0.1-green)
+![version](https://img.shields.io/badge/version-3.0.2-green)
 ![license](https://img.shields.io/badge/license-MIT-purple)
 
 用于自定义生成第三方应用、docker 应用及外部链接的图标快捷方式，兼容 App、http 与 https 访问。
@@ -94,7 +94,7 @@ fnOS 装新版 `.fpk` 时会把 `appcenter.app_service` 里 `ui/config` 没声�
 
 - 会话：HMAC 签名的 cookie，12 小时，`HttpOnly` + `SameSite=Lax`；改密码需要已登录且验证旧密码（入口在管理界面右上角「改密码」）。
 - 防护：未登录时只放行**只读**的 `api/icons`（门户要渲染列表）、`/assets/`、`/favicon.*`、`/images/` 与 `/p/` 图标代理，写接口一律 401；访问 `/admin/*` 302 回门户。
-- 只显示 `if_admin=f` 的图标给未登录者，管理员专属图标登录后才出现。
+- 门户（应用入口）不受管理登录控制：所有图标都列出来（`if_admin` 只影响 fnOS 自己的桌面/应用中心口径，不在门户里过滤）。
 - 门户顶部显示可见图标数量；图标超过 8 个时出现搜索框（前端过滤，不发请求）。
 - 首页 `/<prefix>/` **永远是门户**，登录了也一样；管理界面在 `/admin/` 上（历史入口 `?admin=1` 仍兼容，已授权时直接出管理界面）。
   管理界面右上角「返回入口」回门户。
@@ -314,6 +314,7 @@ GW_HOST=127.0.0.1 GW_PORT=18080 APP_PORT=18081 node tools/verify/verify-proxy-do
 
 | 版本 | 主题 |
 | --- | --- |
+| **3.0.2** | **升级不丢图标（非 PNG 图标 + 还原截断）+ 门户不受管理登录控制**：① 「按访问地址自动取图标」抓到的 favicon 是 `.ico/.svg/.jpg/.gif/.webp`，而 `heal.imageFileNameOK` 只认 `.png`，这类图标从不进 `customicon_image_bak`，升级整包覆盖 `ui/images` 后补不回来 → 快照/还原放开 `png/jpg/jpeg/gif/webp/svg/ico`（仍拦路径分隔符与 `..`）；② 还原出来的图被截成 ≤57 字节：Postgres `encode(bytea,'base64')` 按 76 字符折行，`parseImageDump` 只读第一行，且启动「还原 → 快照」会把截断后的文件回写覆盖唯一备份 → SQL 改 `replace(encode(data,'base64'), E'\n', '')`，解析器把续行拼回再解码；③ 门户去掉 `if_admin` 未登录过滤，应用入口不再受管理登录控制（`if_admin` 只影响 fnOS 桌面/应用中心口径） |
 | **3.0.1** | **「显示在 NAS 桌面」开关修复 + 删图标不再复活**：编辑页开关回显永远为关（表单里是短名 `xxx`，`__portal/installed` 给的是全名 `customIcon.xxx`，`syncInstall` 没补前缀）；删图标后 entry / app_service 行会复活（`AfterDelete` 先 `Rebuild` 再异步摘 entry，重建的仓把刚删的 entry 写进快照，随后的自愈照快照补回 —— 改成同步顺序：记墓碑 → 摘 entry → 重建仓）；图标仓合并写复活（`Store` 加墓碑 `deadSvc`/`deadEnt`，`mergeSnapshot`、`restoreMissing` 跳过墓碑，`Revive` 在保存/重新打开开关时解除，`DumpEntries` 改返回 `(rows, ok)` 区分读失败与读到空）；服务名放开连字符（`clash-party` 这类老数据，前后端校验与提示同步）；`EntryTitleSQL` 多态报错改用 `to_json('x'::text)::text` |
 | **3.0.0** | **图标接口原生实现**：新增 `src/internal/api`（`Store` 接口 + `PgStore`(psql) + `MemoryStore`、`/api/icons` `/api/services[/<id>]` `/api/check/<name>` `/api/restartService/<id>`），读写口径统一（内部服务 `http://${host}:<端口><路径>` + `<前缀>/p/…`，外链原样，单条与列表字段一致）；从包内移除上游 `index.cgi`，删掉只为黑盒 CGI 存在的胶水（CGI 执行桥 `proxy/cgi.go`、URI 伪装/`-uri-mode`、老前缀响应体改写、自重定向拦截、读侧 JSON 兜底 `NormalizeIconResponse`、`proxy/service.go` 写侧改写）；`config` 去掉 `CGIPath/WorkDir/URIMode`，`heal.ImagesDir` 改用 `cfg.ImagesDir`；`/__gateway/health` 改为 `api: native` + `images_dir`；诊断端点改走 `api.List`；测试删假 CGI（`testdata/fakecgi`）并新增原生接口用例（api 包 + server 包）；前端重写为 Vite + Vue 3 + UnoCSS 工程（`web/` → `app/web/`，双入口 portal/admin，自写极简路由与组件，去掉上游 `app/dist` 与 overlay 注入层，删掉「批量填端口」）；网关新增前端出盘（`server/web.go`）与 `/images/*` 出盘（老 CGI 读 `../dist/images` 会 500），空 body 的写接口按成功处理；新自绘 SVG 图标（`favicon.svg` / `ICON*.PNG` / `ui/images/*`，无上游署名）；图标存储重构：图标仓（`var/icons-snapshot.json`）只合并不缩水、每次自愈对账补回、删图标同步摘 `entry` 并重建仓；`customIcon.Application` 不再算「库里还有数据」；Go 代码改成官方布局并收进 `src/`（`src/go.mod` + `src/cmd/customIcon-gateway` + `src/internal/`），按职责拆包（config / db / iconurl / store / heal / portal / proxy / server）；`cmd/` 只留 fnOS 协议脚本（`main` + 8 个钩子），公共连库逻辑进 `cmd/lib/common.sh`，`main` 补 `restart` 与用法；`tools/` 按作用分成 build / verify / mock / diag，打包流程固化进 `tools/build/pack.py`（可复现出包，Go 源码不进 fpk）；删掉上游重复的 `app/config/`（privilege/resource 只认包根 `config/`），`cmd/main status` 未运行改返回 3（fnOS 约定） |
 | **2.6.0** | 拆成两层：默认打开是图标门户，点图标直达应用；管理界面移到密码后面（首次自己设、存 `var/portal.json`、12h 会话、`if_admin` 登录前隐藏、`CUSTOMICON_PORTAL=0` 可退回） |

@@ -11,7 +11,10 @@ import (
 )
 
 func TestImageFileNameOK(t *testing.T) {
-	ok := []string{"magpie.png", "workbody2api.png", "UZN.png", "clash-party.png", "a b.png"}
+	// 前端上传的是 PNG，但「按访问地址自动取图标」抓到的是站点自己的 favicon：
+	// ico / svg / jpg / gif / webp 都要进快照，不然升级后就被整包覆盖丢掉
+	ok := []string{"magpie.png", "workbody2api.png", "UZN.png", "clash-party.png", "a b.png",
+		"fnosreal.ico", "site.svg", "photo.jpg", "photo.jpeg", "anim.gif", "pic.webp", "ICON.ICO"}
 	for _, name := range ok {
 		if !imageFileNameOK(name) {
 			t.Fatalf("%q 应该被接受", name)
@@ -20,7 +23,7 @@ func TestImageFileNameOK(t *testing.T) {
 	bad := []string{
 		"", "icon_256.png", "icon_64.png", "logo.png", "ICON_256.PNG",
 		"../magpie.png", "images/magpie.png", `images\magpie.png`,
-		"..png", "magpie.jpg", "magpie", ".png",
+		"..png", "..ico", "magpie", ".png", ".ico", "magpie.exe", "magpie.html", "script.js",
 	}
 	for _, name := range bad {
 		if imageFileNameOK(name) {
@@ -79,6 +82,43 @@ func TestParseImageHashes(t *testing.T) {
 	}
 	if _, ok := got["broken"]; ok {
 		t.Fatalf("坏行不该进结果: %v", got)
+	}
+}
+
+// Postgres encode(bytea,'base64') 每 76 字符折一行：大图必须能把续行拼回来，
+// 否则还原出来的图只剩前 57 字节（真机复现：67646 字节 ico → 57 字节坏图）。
+func TestParseImageDumpWrappedBase64(t *testing.T) {
+	big := bytes.Repeat([]byte{0x89, 'P', 'N', 'G', 0xff}, 200) // 1000 字节 → base64 1336 字符
+	b64 := base64.StdEncoding.EncodeToString(big)
+	var sb strings.Builder
+	sb.WriteString("fnosreal.ico\t")
+	for i := 0; i < len(b64); i += 76 {
+		if i > 0 {
+			sb.WriteString("\n")
+		}
+		end := i + 76
+		if end > len(b64) {
+			end = len(b64)
+		}
+		sb.WriteString(b64[i:end])
+	}
+	sb.WriteString("\nprobe.png\t" + base64.StdEncoding.EncodeToString([]byte{1, 2, 3}) + "\n")
+	got := parseImageDump(sb.String())
+	if !bytes.Equal(got["fnosreal.ico"], big) {
+		t.Fatalf("折行 base64 应拼回完整 1000 字节，实际 %d", len(got["fnosreal.ico"]))
+	}
+	if !bytes.Equal(got["probe.png"], []byte{1, 2, 3}) {
+		t.Fatalf("后续条目受影响: %v", got["probe.png"])
+	}
+}
+
+// 坏名字那一条的续行不能粘到下一条上。
+func TestParseImageDumpSkipsBadEntryContinuation(t *testing.T) {
+	good := []byte{7, 7, 7}
+	out := "bad.exe\tAAAA\nBBBB\nrealfile.png\t" + base64.StdEncoding.EncodeToString(good) + "\n"
+	got := parseImageDump(out)
+	if len(got) != 1 || !bytes.Equal(got["realfile.png"], good) {
+		t.Fatalf("坏条目续行串行了: %v", got)
 	}
 }
 

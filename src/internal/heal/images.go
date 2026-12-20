@@ -41,7 +41,17 @@ func isBuiltinImage(name string) bool {
 	return builtinImageNames[strings.ToLower(name)]
 }
 
-// imageFileNameOK 只接受「纯文件名 + .png」：快照表用文件名做键，绝不允许 ../ 之类混进来。
+// imageExts 是图标接口会写进 images/ 的扩展名（与 api.extForMime 同一套）。
+// 前端上传的图会被 canvas 压成 PNG，但「保存时按访问地址取图标」抓到的 favicon
+// 可能是 .ico / .svg / .jpg / .gif / .webp —— 这些同样必须进快照/还原，
+// 否则升级整包覆盖 ui/images 后，非 PNG 的图标就再也补不回来（真机复现：
+// 用本站 favicon.ico 建的图标，升级后 images/fnosreal.ico 没了）。
+var imageExts = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true,
+	".webp": true, ".svg": true, ".ico": true,
+}
+
+// imageFileNameOK 只接受「纯文件名 + 图标扩展名」：快照表用文件名做键，绝不允许 ../ 之类混进来。
 func imageFileNameOK(name string) bool {
 	if name == "" || name != filepath.Base(name) {
 		return false
@@ -49,7 +59,7 @@ func imageFileNameOK(name string) bool {
 	if strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
 		return false
 	}
-	if !strings.EqualFold(filepath.Ext(name), ".png") {
+	if !imageExts[strings.ToLower(filepath.Ext(name))] {
 		return false
 	}
 	if strings.TrimSpace(strings.TrimSuffix(name, filepath.Ext(name))) == "" {
@@ -122,27 +132,44 @@ func parseImageHashes(out string) map[string]string {
 }
 
 // parseImageDump 解析 `select file_name || E'\t' || encode(data,'base64')` 的输出。
+//
+// 坑：Postgres 的 encode(bytea,'base64') 会按 76 字符折行（MIME 规矩），大一点的图
+// 就是「第一行 file_name<TAB>前 76 个字符，后面每行一个续行」。只按行取第一段的话，
+// 还原出来的图被截成 57 字节（真机复现：67646 字节的 favicon.ico 还原成 57 字节的
+// 坏图，升级后所有稍大的用户图标都裂）。所以这里把续行拼回去再解码；
+// restoreImages 的 SQL 也顺手 replace 掉换行，双保险。
 func parseImageDump(out string) map[string][]byte {
 	files := map[string][]byte{}
+	name := ""
+	var b64 strings.Builder
+	flush := func() {
+		if name == "" {
+			return
+		}
+		data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64.String()))
+		if err == nil && len(data) > 0 {
+			files[name] = data
+		}
+		name = ""
+		b64.Reset()
+	}
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimRight(line, "\r")
-		if strings.TrimSpace(line) == "" {
+		if parts := strings.SplitN(line, "\t", 2); len(parts) == 2 {
+			flush()
+			n := strings.TrimSpace(parts[0])
+			if !imageFileNameOK(n) {
+				continue // 坏名字：跳过这一条（续行也一起丢，直到下一个带 TAB 的行）
+			}
+			name = n
+			b64.WriteString(strings.Join(strings.Fields(parts[1]), ""))
 			continue
 		}
-		parts := strings.SplitN(line, "\t", 2)
-		if len(parts) != 2 {
-			continue
+		if name != "" {
+			b64.WriteString(strings.Join(strings.Fields(line), ""))
 		}
-		name := strings.TrimSpace(parts[0])
-		if !imageFileNameOK(name) {
-			continue
-		}
-		data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(parts[1]))
-		if err != nil || len(data) == 0 {
-			continue
-		}
-		files[name] = data
 	}
+	flush()
 	return files
 }
 
@@ -203,7 +230,7 @@ func (h *Healer) snapshotImages() (string, error) {
 // restoreImages 把库里快照的图写回 images/：文件缺失或 0 字节才写。
 func (h *Healer) restoreImages() (string, error) {
 	out, err := db.Run("-d", imageBakDBName, "-tA", "-c",
-		`select file_name || E'\t' || encode(data,'base64') from `+imageBakTable+` order by file_name`)
+		`select file_name || E'\t' || replace(encode(data,'base64'), E'\n', '') from `+imageBakTable+` order by file_name`)
 	if err != nil {
 		// 表还没建（首次安装就是这情况）：静默
 		return "", nil
